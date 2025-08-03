@@ -1,72 +1,159 @@
-# dot package
-The dot package provides functionality for accessing and manipulating map, struct, and array values using dot notation.
+# Dot Library
 
-## Usage
+The Dot library provides a powerful utility for accessing and modifying nested properties in objects using dot notation. It simplifies working with complex nested structures in Go by allowing you to use string paths to navigate through maps, structs, and arrays.
 
-To use this package, import it in your Go code:
+## Installation
+
 ```go
 import "github.com/getevo/evo/v2/lib/dot"
 ```
 
-### Functions
+## Features
 
----
-#### Get
+- **Dot Notation Access**: Access nested properties using simple string paths (e.g., "user.address.city")
+- **Type Support**: Works with maps, structs, arrays, and slices
+- **Get & Set Operations**: Both retrieve and modify values in complex objects
+- **Array Indexing**: Support for array/slice access using index notation (e.g., "users[0].name")
+- **Error Handling**: Proper error reporting for invalid paths or operations
+- **Reflection-Based**: Uses Go's reflection capabilities for dynamic property access
+
+## API Reference
+
+### Get
+
 ```go
-func Get(obj interface{}, prop string) (interface{}, error)
+func Get(obj any, prop string) (any, error)
 ```
-The **`Get`** function retrieves the value of a property specified by **`prop`** from the given **`obj`**. It supports accessing properties in maps, structs, and arrays using dot notation.
 
-- **`obj`**: The object from which to retrieve the property value.
-- **`prop`**: The property to retrieve, specified in dot notation (e.g., "nested.property").
-Returns the value of the property and nil if the property exists and can be retrieved successfully. If the property does not exist, both the return value and the error will be nil. If an error occurs during retrieval, the function returns nil and an error describing the issue.
----
-#### Set
+Retrieves a value from an object using dot notation.
+
+Parameters:
+- `obj`: The object to retrieve the value from (can be a map, struct, array, or slice)
+- `prop`: The property path using dot notation (e.g., "user.address.city" or "users[0].name")
+
+Returns:
+- The value at the specified path
+- An error if the path is invalid or the property doesn't exist
+
+### Set
+
 ```go
-func Set(input interface{}, prop string, value interface{}) error
+func Set(input any, prop string, value any) error
 ```
 
-The `Set` function sets the value of a property specified by `prop` in the given `input` object. It supports setting properties in maps, structs, and arrays using dot notation.
+Sets a value in an object using dot notation.
 
-- **`input`**: The object in which to set the property value.
--  **`prop`**: The property to set, specified in dot notation (e.g., "nested.property").
--  **`value`**: The value to set for the property.
+Parameters:
+- `input`: The object to modify (must be a pointer for structs)
+- `prop`: The property path using dot notation (e.g., "user.address.city" or "users[0].name")
+- `value`: The new value to set
 
-Returns nil if the property is set successfully. If an error occurs during property setting, it returns an error describing the issue.
+Returns:
+- An error if the path is invalid, the property doesn't exist, or the object is not modifiable
 
-## Usage Example
-Here's an example demonstrating the usage of the **`Get`** and **`Set`** functions:
+## Usage Examples
+
+### Basic Usage with Maps
+
 ```go
 package main
 
 import (
-	"fmt"
-	"github.com/getevo/evo/v2/lib/dot" // Replace with your actual package import path
+    "fmt"
+    "github.com/getevo/evo/v2/lib/dot"
 )
 
 func main() {
-	// Example using Get
-	obj := map[string]interface{}{
-		"foo": "bar",
-	}
-	result, err := dot.Get(obj, "foo")
-	if err != nil {
-		fmt.Println("Error:", err)
-	} else {
-		fmt.Println("Value:", result)
-	}
-
-	// Example using Set
-	obj2 := map[string]interface{}{
-		"nested": map[string]interface{}{
-			"property": "old value",
-		},
-	}
-	err = dot.Set(obj2, "nested.property", "new value")
-	if err != nil {
-		fmt.Println("Error:", err)
-	} else {
-		fmt.Println("Updated Object:", obj2)
-	}
+    // Create a map with nested properties
+    data := map[string]any{
+        "user": map[string]any{
+            "name": "John Doe",
+            "address": map[string]any{
+                "city": "New York",
+                "zip": "10001",
+            },
+        },
+    }
+    
+    // Get a nested property
+    city, err := dot.Get(data, "user.address.city")
+    if err != nil {
+        fmt.Println("Error:", err)
+        return
+    }
+    fmt.Println("City:", city) // Output: City: New York
+    
+    // Set a nested property
+    err = dot.Set(&data, "user.address.city", "San Francisco")
+    if err != nil {
+        fmt.Println("Error:", err)
+        return
+    }
+    
+    // Verify the change
+    city, _ = dot.Get(data, "user.address.city")
+    fmt.Println("New City:", city) // Output: New City: San Francisco
 }
 ```
+
+### Working with Arrays and Slices
+
+```go
+package main
+
+import (
+    "fmt"
+    "github.com/getevo/evo/v2/lib/dot"
+)
+
+func main() {
+    // Create a map with an array
+    data := map[string]any{
+        "users": []map[string]any{
+            {
+                "name": "Alice",
+                "age":  30,
+            },
+            {
+                "name": "Bob",
+                "age":  25,
+            },
+        },
+    }
+    
+    // Get a value from an array using index
+    name, err := dot.Get(data, "users[0].name")
+    if err != nil {
+        fmt.Println("Error:", err)
+        return
+    }
+    fmt.Println("First user:", name) // Output: First user: Alice
+    
+    // Set a value in an array
+    err = dot.Set(&data, "users[1].age", 26)
+    if err != nil {
+        fmt.Println("Error:", err)
+        return
+    }
+    
+    // Verify the change
+    age, _ := dot.Get(data, "users[1].age")
+    fmt.Println("Bob's new age:", age) // Output: Bob's new age: 26
+}
+```
+
+## How It Works
+
+The Dot library uses Go's reflection capabilities to dynamically access and modify properties in objects. It works by:
+
+1. Parsing the dot notation path into individual segments
+2. Traversing the object structure one segment at a time
+3. Using reflection to access properties in maps, structs, arrays, and slices
+4. Handling special cases like array indexing with a regular expression
+
+For maps, it directly accesses the map keys. For structs, it uses reflection to access the fields. For arrays and slices, it uses indexing to access elements.
+
+When setting values, it ensures that the object is properly modifiable (e.g., structs must be passed as pointers) and creates intermediate objects as needed (e.g., creating nested maps if they don't exist).
+
+---
+#### [< Table of Contents](https://github.com/getevo/evo#table-of-contents)
