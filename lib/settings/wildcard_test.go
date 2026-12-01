@@ -5,11 +5,24 @@ import (
 	"testing"
 )
 
+// resetCallbacks clears registered callbacks now and when the test ends, so
+// callbacks that use t do not fire after the test has finished.
+func resetCallbacks(t *testing.T) {
+	reset := func() {
+		mu.Lock()
+		changeCallbacks = []callbackEntry{}
+		mu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
 // TestTrackWildcard tests wildcard pattern matching in callbacks
 func TestTrackWildcard(t *testing.T) {
-	// Reset callbacks for clean test
+	// Reset callbacks and data for clean test
+	resetCallbacks(t)
 	mu.Lock()
-	changeCallbacks = []callbackEntry{}
+	data = map[string]any{}
 	mu.Unlock()
 
 	// Track callback invocations
@@ -93,8 +106,8 @@ func TestTrackWildcard(t *testing.T) {
 // TestTrackMultipleWildcards tests multiple wildcard patterns
 func TestTrackMultipleWildcards(t *testing.T) {
 	// Reset callbacks and data
+	resetCallbacks(t)
 	mu.Lock()
-	changeCallbacks = []callbackEntry{}
 	data = map[string]any{}
 	mu.Unlock()
 

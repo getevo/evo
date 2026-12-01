@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -41,24 +42,22 @@ func ExampleCatcher_callers() {
 	for {
 		frame, more := frames.Next()
 
-		fmt.Println(frame.Function)
+		// Print only this package's frames and the panic itself; the frames
+		// below (testing, runtime) differ between Go versions.
+		if frame.Function == "runtime.gopanic" || strings.Contains(frame.Function, "/lib/panics.") {
+			fmt.Println(frame.Function)
+		}
 
 		if !more {
 			break
 		}
 	}
 	// Output:
-	// github.com/sourcegraph/conc/panics.(*Catcher).tryRecover
+	// github.com/getevo/evo/v2/lib/panics.(*Catcher).tryRecover
 	// runtime.gopanic
-	// github.com/sourcegraph/conc/panics.ExampleCatcher_callers.func1
-	// github.com/sourcegraph/conc/panics.(*Catcher).Try
-	// github.com/sourcegraph/conc/panics.ExampleCatcher_callers
-	// testing.runExample
-	// testing.runExamples
-	// testing.(*M).Run
-	// main.main
-	// runtime.main
-	// runtime.goexit
+	// github.com/getevo/evo/v2/lib/panics.ExampleCatcher_callers.func1
+	// github.com/getevo/evo/v2/lib/panics.(*Catcher).Try
+	// github.com/getevo/evo/v2/lib/panics.ExampleCatcher_callers
 }
 
 func ExampleCatcher_error() {

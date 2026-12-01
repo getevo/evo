@@ -2,6 +2,9 @@ package settings_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+
 	"github.com/getevo/evo/v2/lib/settings"
 )
 
@@ -25,7 +28,10 @@ func Example() {
 
 // ExampleTrack demonstrates watching for setting changes
 func ExampleTrack() {
-	// Register callback before setting value
+	defer settings.ResetCallbacks() // test only: keep callbacks out of other examples
+
+	// Register callback before setting value.
+	// Track also runs the callback once right away.
 	settings.Track("DATABASE.HOST", func() {
 		fmt.Println("Database host changed - reconnecting...")
 	})
@@ -35,10 +41,13 @@ func ExampleTrack() {
 
 	// Output:
 	// Database host changed - reconnecting...
+	// Database host changed - reconnecting...
 }
 
 // ExampleTrack_wildcard demonstrates wildcard pattern matching
 func ExampleTrack_wildcard() {
+	defer settings.ResetCallbacks() // test only: keep callbacks out of other examples
+
 	// Watch all database settings
 	settings.Track("DATABASE.*", func() {
 		fmt.Println("Database config changed - reconnecting...")
@@ -58,6 +67,8 @@ func ExampleTrack_wildcard() {
 
 // ExampleTrack_all demonstrates watching all settings
 func ExampleTrack_all() {
+	defer settings.ResetCallbacks() // test only: keep callbacks out of other examples
+
 	// Watch all settings changes
 	settings.Track("*", func() {
 		fmt.Println("Configuration changed")
@@ -75,6 +86,8 @@ func ExampleTrack_all() {
 
 // ExampleOnReload demonstrates watching for config reloads
 func ExampleOnReload() {
+	defer settings.ResetCallbacks() // test only: keep callbacks out of other examples
+
 	settings.OnReload(func() {
 		fmt.Println("Configuration reloaded!")
 	})
@@ -114,7 +127,7 @@ func ExampleSaveToYAML() {
 	settings.Set("APP.NAME", "MyApp")
 
 	// Save to YAML file (always manual)
-	err := settings.SaveToYAML("./config.example.yml")
+	err := settings.SaveToYAML(filepath.Join(os.TempDir(), "evo-settings-example.yml"))
 	if err != nil {
 		fmt.Println("Error:", err)
 	}
