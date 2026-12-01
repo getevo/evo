@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -273,11 +274,12 @@ func (driver *Driver) WriteJson(path string, content any) error {
 }
 
 func (driver *Driver) Append(path string, content any) error {
-	path = driver.getRealPath(path)
 	b, err := driver.ReadAll(path)
-	if err != nil {
+	var notFound *types.NoSuchKey
+	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}
+	path = driver.getRealPath(path)
 
 	var data *bytes.Reader
 	switch v := content.(type) {
@@ -327,6 +329,9 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 		return nil, err
 	}
 	var meta = lib.Metadata(object.Metadata)
+	if meta == nil {
+		meta = lib.Metadata{}
+	}
 	meta["name"] = filepath.Base(path)
 	meta["size"] = fmt.Sprint(aws.ToInt64(object.ContentLength))
 	meta["is_dir"] = "false"
