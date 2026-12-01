@@ -30,7 +30,7 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Latest stable Go: always satisfies go.mod and has the newest security fixes.
       - uses: actions/setup-go@v5
