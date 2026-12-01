@@ -112,7 +112,7 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 			}
 			if len(recursive) == 0 || !recursive[0] {
 				if filepath.Dir(*obj.Key) == p {
-					var info = lib.NewFileInfo(*obj.Key, obj.Size, 0644, *obj.LastModified, false, nil, driver)
+					var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
 					result = append(result, info)
 				} else {
 					var first = strings.Split(strings.Trim((*obj.Key)[len(path):], "/"), "/")[0]
@@ -123,7 +123,7 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 					}
 				}
 			} else {
-				var info = lib.NewFileInfo(*obj.Key, obj.Size, 0644, *obj.LastModified, false, nil, driver)
+				var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
 				var chunks = strings.Split(*obj.Key, "/")
 				var build = ""
 
@@ -177,7 +177,7 @@ func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 		for _, obj := range res.Contents {
 
 			if ok, _ := g.Match(*obj.Key); ok {
-				var info = lib.NewFileInfo(*obj.Key, obj.Size, 0644, *obj.LastModified, false, nil, driver)
+				var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
 				var chunks = strings.Split(*obj.Key, "/")
 				var build = ""
 
@@ -240,6 +240,10 @@ func (driver *Driver) Init(input string) error {
 		}),
 	}, func(o *s3.Options) {
 		o.UsePathStyle = true
+		// Newer SDKs send CRC checksums by default; many S3-compatible
+		// servers reject them. Keep the old behavior.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 
 	driver.session = session
@@ -324,7 +328,7 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 	}
 	var meta = lib.Metadata(object.Metadata)
 	meta["name"] = filepath.Base(path)
-	meta["size"] = fmt.Sprint(object.ContentLength)
+	meta["size"] = fmt.Sprint(aws.ToInt64(object.ContentLength))
 	meta["is_dir"] = "false"
 	meta["mode"] = "0644"
 	meta["mod_time"] = object.LastModified.String()
@@ -395,7 +399,7 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 	if err != nil {
 		return lib.FileInfo{}, err
 	}
-	return lib.NewFileInfo(path, object.ContentLength, 0644, *object.LastModified, false, nil, driver), nil
+	return lib.NewFileInfo(path, aws.ToInt64(object.ContentLength), 0644, *object.LastModified, false, nil, driver), nil
 
 }
 
