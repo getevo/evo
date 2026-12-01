@@ -18,10 +18,12 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,12 +115,67 @@ func (r *Request) UserAgent() string {
 	return ua
 }
 
-// IP returns user ip
+// ipHeaders are the common proxy headers IP() checks, in order.
+var ipHeaders = []string{
+	"CF-Connecting-IP",
+	"True-Client-IP",
+	"X-Real-IP",
+	"X-Forwarded-For",
+	"X-Client-IP",
+}
+
+// ipHeaderCache holds the name of the header that held the client IP on a
+// recent request; nil means not detected yet.
+var ipHeaderCache atomic.Pointer[string]
+
+// IP returns the client IP.
+// The header that worked last time is read first. Otherwise HTTP.ProxyHeader
+// (if set) is tried, then the common proxy headers in order; the first one
+// with a valid IP is remembered for the next requests. If no header holds a
+// valid IP, the remote address of the connection is returned.
+// A miss on the remembered header triggers a new search, so a wrong guess
+// (e.g. from a spoofed first request) fixes itself.
+// Header values can be faked by clients unless a trusted proxy sets them.
 func (r *Request) IP() string {
-	if fiberConfig.ServerHeader != "" {
-		return r.Header(fiberConfig.ServerHeader)
+	if h := ipHeaderCache.Load(); h != nil {
+		if ip := headerIP(r.Header(*h)); ip != "" {
+			return ip
+		}
 	}
-	return r.Context.IP()
+	if h := fiberConfig.ProxyHeader; h != "" {
+		if ip := headerIP(r.Header(h)); ip != "" {
+			ipHeaderCache.Store(&h)
+			return ip
+		}
+	}
+	for _, h := range ipHeaders {
+		if ip := headerIP(r.Header(h)); ip != "" {
+			ipHeaderCache.Store(&h)
+			return ip
+		}
+	}
+	if ip := r.Context.RequestCtx().RemoteIP(); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+// headerIP returns the first IP in a header value (X-Forwarded-For may hold a
+// list), or "" if it is not a valid IP. A port, if present, is dropped.
+func headerIP(value string) string {
+	value, _, _ = strings.Cut(value, ",")
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	value = strings.Trim(value, "[]")
+	if ip := net.ParseIP(value); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 // ClearCookie expires a specific cookie by key.

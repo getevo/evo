@@ -57,6 +57,8 @@ func (f *file) access(mode int) error {
 		if err != nil {
 			return err
 		}
+		// Without this every later call reopened the file and leaked a handle.
+		f.closed = false
 	}
 	f.SetLastAccess()
 	return nil

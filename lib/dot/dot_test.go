@@ -59,5 +59,21 @@ func TestSet(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "new value", obj2.Nested.InnerProp)
 
-	// Add more test cases for different scenarios
+	// Test case 3: top-level field, nil pointer field, map inside a struct
+	type Outer struct {
+		Name  string
+		Ptr   *InnerStruct
+		Attrs map[string]any
+	}
+	obj3 := Outer{Attrs: map[string]any{"sub": map[string]any{}}}
+	assert.NoError(t, dot.Set(&obj3, "Name", "n"))
+	assert.Equal(t, "n", obj3.Name)
+	assert.NoError(t, dot.Set(&obj3, "Ptr.InnerProp", "p"))
+	assert.Equal(t, "p", obj3.Ptr.InnerProp)
+	assert.NoError(t, dot.Set(&obj3, "Attrs.sub.k", "v"))
+	assert.Equal(t, "v", obj3.Attrs["sub"].(map[string]any)["k"])
+
+	// Test case 4: errors
+	assert.Error(t, dot.Set(&obj3, "Missing.InnerProp", "x"))
+	assert.Error(t, dot.Set(&obj3, "Name", 5)) // wrong type
 }

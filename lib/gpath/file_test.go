@@ -3,15 +3,17 @@ package gpath
 import (
 	"fmt"
 	"log"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestFile(t *testing.T) {
-	file, err := Open("./test.file")
+	file, err := Open(filepath.Join(t.TempDir(), "test.file"))
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer file.Close()
 	file.Truncate()
 
 	type A struct {

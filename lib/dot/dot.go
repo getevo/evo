@@ -89,7 +89,16 @@ func Set(input any, prop string, value any) error {
 	last, arr := arr[len(arr)-1], arr[:len(arr)-1]
 
 	for _, key := range arr {
-		if obj.Kind() == reflect.Map {
+		obj = deref(obj)
+		if obj.Kind() == reflect.Struct && obj.CanAddr() {
+			// Walk struct fields in place so nested values can be set.
+			// getProperty would return a copy, and a copy cannot be set.
+			field := obj.FieldByName(cases.Title(language.English, cases.NoLower).String(key))
+			if !field.IsValid() {
+				return errors.New("no such field: " + key)
+			}
+			obj = field
+		} else if obj.Kind() == reflect.Map {
 			v := obj.MapIndex(reflect.ValueOf(key))
 			if v.IsValid() {
 				obj = v
@@ -110,8 +119,26 @@ func Set(input any, prop string, value any) error {
 
 	}
 
+	obj = deref(obj)
+	if obj.Kind() == reflect.Struct && obj.CanAddr() {
+		return setProperty(obj.Addr().Interface(), last, value)
+	}
 	return setProperty(obj.Interface(), last, value)
 
+}
+
+// deref follows pointers and interfaces, allocating nil pointers it can set.
+func deref(v reflect.Value) reflect.Value {
+	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			if v.Kind() != reflect.Ptr || !v.CanSet() {
+				return v
+			}
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem()
+	}
+	return v
 }
 
 func setProperty(obj any, prop string, val any) error {

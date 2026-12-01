@@ -156,7 +156,7 @@ type HTTPConfig struct {
 	// NOTE: headers are easily spoofed and the detected IP addresses are unreliable.
 	//
 	// Default: ""
-	ProxyHeader string `description:"ProxyHeader will enable c.IP() to return the value of the given header key" default:"X-Forwarded-For" yaml:"proxy_header" json:"proxy_header"`
+	ProxyHeader string `description:"Header that holds the client IP. Request.IP() tries it first, then common proxy headers, then the remote address" default:"" yaml:"proxy_header" json:"proxy_header"`
 
 	// GETOnly rejects all non-GET requests if set to true.
 	// This option is useful as anti-DoS protection for servers

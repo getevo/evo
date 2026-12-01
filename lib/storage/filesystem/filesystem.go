@@ -223,7 +223,7 @@ func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
 }
 
 func (driver *Driver) Write(path string, content any) error {
-	return gpath.Write(path, content)
+	return gpath.Write(driver.getRealPath(path), content)
 }
 
 func (driver *Driver) getRealPath(path string) string {

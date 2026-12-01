@@ -482,13 +482,13 @@ func (d NATS) GetRawWithExpiration(key string, params ...any) ([]byte, time.Time
 }
 
 func (d NATS) Increment(key string, n any, params ...any) (int64, error) {
-	err := fmt.Errorf(d.Name() + " does not support increment")
+	err := errors.New(d.Name() + " does not support increment")
 	log.Error(err)
 	return 0, err
 }
 
 func (d NATS) Decrement(key string, n any, params ...any) (int64, error) {
-	err := fmt.Errorf(d.Name() + " does not support decrement")
+	err := errors.New(d.Name() + " does not support decrement")
 	log.Error(err)
 	return 0, err
 }
@@ -503,7 +503,7 @@ func (d NATS) Delete(key string, params ...any) error {
 }
 
 func (d NATS) Expire(key string, t time.Time, params ...any) error {
-	err := fmt.Errorf(d.Name() + " does not support per-key expiration")
+	err := errors.New(d.Name() + " does not support per-key expiration")
 	log.Error(err)
 	return err
 }
@@ -514,7 +514,7 @@ func (d NATS) ItemCount() int64 {
 }
 
 func (d NATS) Flush() error {
-	err := fmt.Errorf(d.Name() + " does not support Flush")
+	err := errors.New(d.Name() + " does not support Flush")
 	log.Error(err)
 	return err
 }

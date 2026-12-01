@@ -151,13 +151,9 @@ func ReadFile(path string) ([]byte, error) {
 
 // Write bytes to file
 func Write(path string, content any) error {
-	var f *os.File
-	var err error
-	if !IsFileExist(path) {
-		f, err = os.Create(path)
-	} else {
-		f, err = os.Open(path)
-	}
+	// os.Create creates the file or truncates an existing one. The old code
+	// opened existing files read-only, so overwriting always failed.
+	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
