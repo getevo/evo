@@ -231,15 +231,8 @@ func (driver *Driver) Init(input string) error {
 	var session = s3.NewFromConfig(aws.Config{
 		Region:      driver.region,
 		Credentials: credentials.NewStaticCredentialsProvider(driver.key, driver.secret, driver.token),
-		EndpointResolver: aws.EndpointResolverFunc(func(service, region string) (aws.Endpoint, error) {
-			return aws.Endpoint{
-				PartitionID:       "aws",
-				URL:               "https://" + driver.endpoint,
-				SigningRegion:     region,
-				HostnameImmutable: true,
-			}, nil
-		}),
 	}, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String("https://" + driver.endpoint)
 		o.UsePathStyle = true
 		// Newer SDKs send CRC checksums by default; many S3-compatible
 		// servers reject them. Keep the old behavior.
