@@ -56,6 +56,10 @@ func Take(parentCtx context.Context, num int, execs ...Executable) ([]any, error
 	if num > execCount {
 		num = execCount
 	}
+	if num <= 0 {
+		// Nothing to take: takeUntilEnough would never signal and the call would hang.
+		return []any{}, nil
+	}
 
 	// Create a new sub-context for possible cancelation.
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -144,6 +148,9 @@ func takeUntilEnough(fail chan error, success chan []IndexedValue, num int, outp
 
 // All returns all the outputs from all Executables, order guaranteed.
 func All(parentCtx context.Context, execs ...Executable) ([]any, error) {
+	if len(execs) == 0 {
+		return []any{}, nil
+	}
 	// Create a new sub-context for possible cancelation.
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -181,6 +188,9 @@ func Last(parentCtx context.Context, num int, execs ...Executable) ([]any, error
 	execCount := len(execs)
 	if num > execCount {
 		num = execCount
+	}
+	if num <= 0 {
+		return []any{}, nil
 	}
 	start := execCount - num
 
@@ -261,6 +271,9 @@ func Retry(parentCtx context.Context, retries int, fn Executable) (any, error) {
 // When an error occurred, it stop the process then returns the error.
 // When the parent Context canceled, it returns the `Err()` of it immediately.
 func Waterfall(parentCtx context.Context, execs ...ExecutableInSequence) (any, error) {
+	if len(execs) == 0 {
+		return nil, nil
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 

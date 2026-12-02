@@ -220,7 +220,7 @@ func (d *driver) Set(key string, value any, params ...any) error {
 	if err != nil {
 		return err
 	}
-	return Client.Set(context.Background(), prefix+key, b, p.Duration).Err()
+	return Client.Set(context.Background(), prefix+key, b, expiration(p.Duration)).Err()
 }
 
 // SetRaw adds raw bytes to the cache, replacing any existing item.
@@ -229,7 +229,7 @@ func (d *driver) SetRaw(key string, value []byte, params ...any) error {
 	if p.Bucket != "" {
 		key = p.Bucket + "." + key
 	}
-	return Client.Set(context.Background(), prefix+key, value, p.Duration).Err()
+	return Client.Set(context.Background(), prefix+key, value, expiration(p.Duration)).Err()
 }
 
 // SetNX sets key to value only if the key does not already exist.
@@ -243,7 +243,7 @@ func (d *driver) SetNX(key string, value any, params ...any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return Client.SetNX(context.Background(), prefix+key, b, p.Duration).Result()
+	return Client.SetNX(context.Background(), prefix+key, b, expiration(p.Duration)).Result()
 }
 
 // Replace sets a new value for the cache key only if it already exists, and the existing
@@ -253,14 +253,24 @@ func (d *driver) Replace(key string, value any, params ...any) bool {
 	if p.Bucket != "" {
 		key = p.Bucket + "." + key
 	}
-	if _, ok := d.GetRaw(key); !ok {
-		return false
-	}
-	err := d.Set(key, value, p.Duration)
+	b, err := _serializer.Marshal(value)
 	if err != nil {
 		return false
 	}
-	return true
+	// SET ... XX is atomic. Without a duration (PERMANENT, -1) go-redis sends
+	// KEEPTTL, so the key keeps its current TTL.
+	ok, err := Client.SetXX(context.Background(), prefix+key, b, p.Duration).Result()
+	return err == nil && ok
+}
+
+// expiration maps a kv duration to a go-redis expiration. kv uses -1
+// (memo.PERMANENT) for "no expiry", but go-redis treats -1 as KeepTTL, which
+// keeps an old TTL and fails on Redis < 6. 0 means no expiry in go-redis.
+func expiration(d time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	return d
 }
 
 // Get retrieves an item from the cache. Returns false if the key was not found.

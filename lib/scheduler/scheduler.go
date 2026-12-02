@@ -3,9 +3,12 @@ package scheduler
 import (
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
+// mu guards jobs, running and each job's Running flag.
+var mu sync.Mutex
 var jobs []*Job
 var running = false
 
@@ -26,6 +29,8 @@ func (Job) TableName() string {
 }
 
 func Register() {
+	mu.Lock()
+	defer mu.Unlock()
 	if running {
 		return
 	}
@@ -33,31 +38,41 @@ func Register() {
 	go func() {
 		for {
 			var now = time.Now().Format("Mon,2006-01-02,15:04:05")
-			for idx, _ := range jobs {
-				var job = jobs[idx]
+			var due []*Job
+			mu.Lock()
+			for _, job := range jobs {
 				if !job.Running && !job.Pause && job.Every.MatchString(now) {
-					go func() {
-						job.Running = true
-						err := job.Action(job)
-
-						job.Running = false
-						if err != nil && job.OnError != nil {
-							job.OnError(job, err)
-						}
-
-						if err == nil && job.OnSuccess != nil {
-							job.OnSuccess(job)
-						}
-						if job.OnFinish != nil {
-							job.OnFinish(job)
-						}
-
-					}()
+					// Mark as running before spawning so the next tick cannot start it twice.
+					job.Running = true
+					due = append(due, job)
 				}
+			}
+			mu.Unlock()
+			for _, job := range due {
+				go run(job)
 			}
 			time.Sleep(1 * time.Second)
 		}
 	}()
+}
+
+func run(job *Job) {
+	err := job.Action(job)
+
+	mu.Lock()
+	job.Running = false
+	mu.Unlock()
+
+	if err != nil && job.OnError != nil {
+		job.OnError(job, err)
+	}
+
+	if err == nil && job.OnSuccess != nil {
+		job.OnSuccess(job)
+	}
+	if job.OnFinish != nil {
+		job.OnFinish(job)
+	}
 }
 
 func CreateJob(id string, every string, action func(job *Job) error) *Job {
@@ -71,8 +86,8 @@ func CreateJob(id string, every string, action func(job *Job) error) *Job {
 }
 
 func (job *Job) Start() {
+	mu.Lock()
 	jobs = append(jobs, job)
-	if !running {
-		Register()
-	}
+	mu.Unlock()
+	Register()
 }

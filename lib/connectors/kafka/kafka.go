@@ -5,12 +5,18 @@ import (
 	"github.com/getevo/evo/v2/lib/pubsub"
 	"github.com/getevo/evo/v2/lib/serializer"
 	"github.com/getevo/evo/v2/lib/settings"
+	"github.com/getevo/evo/v2/lib/shutdown"
+	"sync"
 )
 
 var Driver = Kafka{}
 
 var listeners = map[string][]func(topic string, message []byte, driver pubsub.Interface){}
 var producers = map[string]*kafka.Producer{}
+var consumers []*kafka.Consumer
+
+// mu guards listeners, producers and consumers.
+var mu sync.RWMutex
 var _serializer = serializer.JSON
 
 type Kafka struct{}
@@ -20,8 +26,10 @@ func (d Kafka) Subscribe(topic string, onMessage func(topic string, message []by
 	if !p.IgnorePrefix {
 		topic = prefix + topic
 	}
+	mu.Lock()
 	if _, ok := listeners[topic]; !ok {
 		listeners[topic] = []func(topic string, message []byte, driver pubsub.Interface){onMessage}
+		mu.Unlock()
 		var configs []*kafka.ConsumerConfig
 		for idx, _ := range params {
 			if v, ok := params[idx].(kafka.ConsumerConfig); ok {
@@ -32,15 +40,29 @@ func (d Kafka) Subscribe(topic string, onMessage func(topic string, message []by
 				configs = append(configs, v)
 			}
 		}
-		Client.NewConsumer(topic, configs...).OnMessage(func(message kafka.Message) {
-			for _, callback := range listeners[topic] {
-				go callback(topic, message.Value, d)
-			}
+		consumer := Client.NewConsumer(topic, configs...)
+		consumer.OnMessage(func(message kafka.Message) {
+			dispatch(topic, message.Value, d)
 		})
+		mu.Lock()
+		consumers = append(consumers, consumer)
+		mu.Unlock()
 	} else {
 		listeners[topic] = append(listeners[topic], onMessage)
+		mu.Unlock()
 	}
 
+}
+
+// dispatch calls every listener registered for topic.
+func dispatch(topic string, message []byte, d Kafka) {
+	mu.RLock()
+	callbacks := make([]func(string, []byte, pubsub.Interface), len(listeners[topic]))
+	copy(callbacks, listeners[topic])
+	mu.RUnlock()
+	for _, callback := range callbacks {
+		go callback(topic, message, d)
+	}
 }
 
 func (d Kafka) Publish(topic string, data any, params ...any) error {
@@ -56,6 +78,21 @@ func (d Kafka) PublishBytes(topic string, message []byte, params ...any) error {
 	if !p.IgnorePrefix {
 		topic = prefix + topic
 	}
+	return getProducer(topic).Write(kafka.Message{
+		Value: message,
+	})
+}
+
+// getProducer returns the producer for topic, creating it on first use.
+func getProducer(topic string) *kafka.Producer {
+	mu.RLock()
+	p, ok := producers[topic]
+	mu.RUnlock()
+	if ok {
+		return p
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	if _, ok := producers[topic]; !ok {
 		var config = kafka.ProducerConfig{}
 		switch settings.Get("KAFKA.COMPRESSION").String() {
@@ -63,6 +100,8 @@ func (d Kafka) PublishBytes(topic string, message []byte, params ...any) error {
 			config.Compression(kafka.Gzip)
 		case "snappy":
 			config.Compression(kafka.Snappy)
+		case "lz4":
+			config.Compression(kafka.Lz4)
 		case "zstd":
 			config.Compression(kafka.Zstd)
 		}
@@ -86,17 +125,17 @@ func (d Kafka) PublishBytes(topic string, message []byte, params ...any) error {
 		case "RequireAll":
 			config.Ack(kafka.RequireAll)
 		}
-		readTimeout, err := settings.Get("KAFKA.BatchTimeout").Duration()
-		if err != nil {
+		readTimeout, err := settings.Get("KAFKA.ReadTimeout").Duration()
+		if err == nil {
 			config.ReadTimeout(readTimeout)
 		}
 		writeTimeout, err := settings.Get("KAFKA.WriteTimeout").Duration()
-		if err != nil {
+		if err == nil {
 			config.WriteTimeout(writeTimeout)
 		}
 
 		batchTimeout, err := settings.Get("KAFKA.BatchTimeout").Duration()
-		if err != nil {
+		if err == nil {
 			config.BatchTimeout(batchTimeout)
 		}
 		config.MaxAttempts(settings.Get("KAFKA.MaxAttempts").Int())
@@ -105,9 +144,7 @@ func (d Kafka) PublishBytes(topic string, message []byte, params ...any) error {
 		config.Async(settings.Get("KAFKA.ASYNC_WRITE").Bool())
 		producers[topic] = Client.NewProducer(topic, &config)
 	}
-	return producers[topic].Write(kafka.Message{
-		Value: message,
-	})
+	return producers[topic]
 }
 
 var prefix = ""
@@ -243,8 +280,23 @@ func (Kafka) Register() error {
 	)
 
 	Client = kafka.NewClient(settings.Get("KAFKA.BROKERS").String())
+	shutdown.Register(closeAll)
 
 	return nil
+}
+
+// closeAll stops every consumer and flushes and closes every producer.
+func closeAll() {
+	mu.Lock()
+	cs, ps := consumers, producers
+	consumers, producers = nil, map[string]*kafka.Producer{}
+	mu.Unlock()
+	for _, c := range cs {
+		c.Close()
+	}
+	for _, p := range ps {
+		_ = p.Close()
+	}
 }
 
 func (Kafka) Name() string {

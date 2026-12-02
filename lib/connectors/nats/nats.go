@@ -56,15 +56,7 @@ func (d NATS) Subscribe(topic string, onMessage func(topic string, message []byt
 		listeners[topic] = []func(topic string, message []byte, driver pubsub.Interface){onMessage}
 		listenersMu.Unlock()
 
-		handler := func(msg *nats.Msg) {
-			listenersMu.RLock()
-			cbs := make([]func(string, []byte, pubsub.Interface), len(listeners[msg.Subject]))
-			copy(cbs, listeners[msg.Subject])
-			listenersMu.RUnlock()
-			for _, cb := range cbs {
-				go cb(msg.Subject, msg.Data, d)
-			}
-		}
+		handler := subscriptionHandler(topic, d)
 
 		var err error
 		if p.QueueGroup != "" {
@@ -82,6 +74,21 @@ func (d NATS) Subscribe(topic string, onMessage func(topic string, message []byt
 	} else {
 		listeners[topic] = append(listeners[topic], onMessage)
 		listenersMu.Unlock()
+	}
+}
+
+// subscriptionHandler returns the NATS handler for a subscription on topic.
+// Callbacks are looked up by the subscribed topic, not msg.Subject, so
+// wildcard subscriptions ("orders.*") still reach their callbacks.
+func subscriptionHandler(topic string, d NATS) nats.MsgHandler {
+	return func(msg *nats.Msg) {
+		listenersMu.RLock()
+		cbs := make([]func(string, []byte, pubsub.Interface), len(listeners[topic]))
+		copy(cbs, listeners[topic])
+		listenersMu.RUnlock()
+		for _, cb := range cbs {
+			go cb(msg.Subject, msg.Data, d)
+		}
 	}
 }
 
@@ -280,72 +287,9 @@ func (NATS) Register() error {
 
 	var err error
 	if Connection == nil {
-		var options []nats.Option
-
-		// Connection event handlers for observability
-		options = append(options, nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			if err != nil {
-				log.Error("nats: disconnected", "error", err)
-			} else {
-				log.Warning("nats: disconnected")
-			}
-		}))
-		options = append(options, nats.ReconnectHandler(func(nc *nats.Conn) {
-			log.Info("nats: reconnected", "url", nc.ConnectedUrl())
-		}))
-		options = append(options, nats.ClosedHandler(func(_ *nats.Conn) {
-			log.Warning("nats: connection closed")
-		}))
-		options = append(options, nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
-			subject := ""
-			if sub != nil {
-				subject = sub.Subject
-			}
-			log.Error("nats: async error", "subject", subject, "error", err)
-		}))
-
-		// Server pool
-		if !settings.Get("NATS.RANDOMIZE").Bool() {
-			options = append(options, nats.DontRandomize())
-		}
-
-		// Timeouts
-		if timeout, err := settings.Get("NATS.CONNECT_TIMEOUT").Duration(); timeout > 0 && err == nil {
-			options = append(options, nats.Timeout(timeout))
-		}
-		if wait, err := settings.Get("NATS.RECONNECT_WAIT").Duration(); wait > 0 && err == nil {
-			options = append(options, nats.ReconnectWait(wait))
-		}
-		if reconnects := settings.Get("NATS.MAX_RECONNECT").Int(); reconnects > -1 {
-			options = append(options, nats.MaxReconnects(reconnects))
-		}
-		if drainTimeout, err := settings.Get("NATS.DRAIN_TIMEOUT").Duration(); drainTimeout > 0 && err == nil {
-			options = append(options, nats.DrainTimeout(drainTimeout))
-		}
-
-		// Authentication — credentials file takes precedence, then nkey, then token, then user/pass
-		if creds := settings.Get("NATS.CREDENTIALS").String(); creds != "" {
-			options = append(options, nats.UserCredentials(creds))
-		} else if nkeyFile := settings.Get("NATS.NKEY_FILE").String(); nkeyFile != "" {
-			opt, err := nats.NkeyOptionFromSeed(nkeyFile)
-			if err != nil {
-				return fmt.Errorf("nats: invalid nkey file: %w", err)
-			}
-			options = append(options, opt)
-		} else if token := settings.Get("NATS.TOKEN").String(); token != "" {
-			options = append(options, nats.Token(token))
-		} else if user := settings.Get("NATS.USERNAME").String(); user != "" {
-			options = append(options, nats.UserInfo(user, settings.Get("NATS.PASSWORD").String()))
-		}
-
-		// TLS
-		tlsCert := settings.Get("NATS.TLS_CERT").String()
-		tlsKey := settings.Get("NATS.TLS_KEY").String()
-		if tlsCert != "" && tlsKey != "" {
-			options = append(options, nats.ClientCert(tlsCert, tlsKey))
-		}
-		if ca := settings.Get("NATS.TLS_CA").String(); ca != "" {
-			options = append(options, nats.RootCAs(ca))
+		options, err := buildOptions()
+		if err != nil {
+			return err
 		}
 
 		Connection, err = nats.Connect(settings.Get("NATS.SERVER").String(), options...)
@@ -372,6 +316,79 @@ func (NATS) Register() error {
 	})
 
 	return nil
+}
+
+// buildOptions builds the nats connection options from settings.
+func buildOptions() ([]nats.Option, error) {
+	var options []nats.Option
+
+	// Connection event handlers for observability
+	options = append(options, nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+		if err != nil {
+			log.Error("nats: disconnected", "error", err)
+		} else {
+			log.Warning("nats: disconnected")
+		}
+	}))
+	options = append(options, nats.ReconnectHandler(func(nc *nats.Conn) {
+		log.Info("nats: reconnected", "url", nc.ConnectedUrl())
+	}))
+	options = append(options, nats.ClosedHandler(func(_ *nats.Conn) {
+		log.Warning("nats: connection closed")
+	}))
+	options = append(options, nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
+		subject := ""
+		if sub != nil {
+			subject = sub.Subject
+		}
+		log.Error("nats: async error", "subject", subject, "error", err)
+	}))
+
+	// Server pool
+	if !settings.Get("NATS.RANDOMIZE").Bool() {
+		options = append(options, nats.DontRandomize())
+	}
+
+	// Timeouts
+	if timeout, err := settings.Get("NATS.CONNECT_TIMEOUT").Duration(); timeout > 0 && err == nil {
+		options = append(options, nats.Timeout(timeout))
+	}
+	if wait, err := settings.Get("NATS.RECONNECT_WAIT").Duration(); wait > 0 && err == nil {
+		options = append(options, nats.ReconnectWait(wait))
+	}
+	// -1 means unlimited and must be applied too, otherwise nats falls back to its default (60).
+	if settings.Get("NATS.MAX_RECONNECT").String() != "" {
+		options = append(options, nats.MaxReconnects(settings.Get("NATS.MAX_RECONNECT").Int()))
+	}
+	if drainTimeout, err := settings.Get("NATS.DRAIN_TIMEOUT").Duration(); drainTimeout > 0 && err == nil {
+		options = append(options, nats.DrainTimeout(drainTimeout))
+	}
+
+	// Authentication — credentials file takes precedence, then nkey, then token, then user/pass
+	if creds := settings.Get("NATS.CREDENTIALS").String(); creds != "" {
+		options = append(options, nats.UserCredentials(creds))
+	} else if nkeyFile := settings.Get("NATS.NKEY_FILE").String(); nkeyFile != "" {
+		opt, err := nats.NkeyOptionFromSeed(nkeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("nats: invalid nkey file: %w", err)
+		}
+		options = append(options, opt)
+	} else if token := settings.Get("NATS.TOKEN").String(); token != "" {
+		options = append(options, nats.Token(token))
+	} else if user := settings.Get("NATS.USERNAME").String(); user != "" {
+		options = append(options, nats.UserInfo(user, settings.Get("NATS.PASSWORD").String()))
+	}
+
+	// TLS
+	tlsCert := settings.Get("NATS.TLS_CERT").String()
+	tlsKey := settings.Get("NATS.TLS_KEY").String()
+	if tlsCert != "" && tlsKey != "" {
+		options = append(options, nats.ClientCert(tlsCert, tlsKey))
+	}
+	if ca := settings.Get("NATS.TLS_CA").String(); ca != "" {
+		options = append(options, nats.RootCAs(ca))
+	}
+	return options, nil
 }
 
 func (NATS) Name() string {

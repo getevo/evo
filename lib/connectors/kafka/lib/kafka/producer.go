@@ -160,7 +160,12 @@ func (p *Producer) WriteWithContext(ctx context.Context, messages ...Message) er
 	for i, msg := range messages {
 		msgs[i] = kafka.Message(msg)
 	}
-	return p.Writer.WriteMessages(p.Context, msgs...)
+	return p.Writer.WriteMessages(ctx, msgs...)
+}
+
+// Close flushes pending messages and closes the writer.
+func (p *Producer) Close() error {
+	return p.Writer.Close()
 }
 
 func (c *ProducerConfig) MaxAttempts(input int) *ProducerConfig {

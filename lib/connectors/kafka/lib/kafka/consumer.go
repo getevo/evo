@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/segmentio/kafka-go"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -13,6 +14,10 @@ type Consumer struct {
 	MessageHandlers []ConsumerHandler
 	ErrorHandler    func(err error) bool
 	Context         context.Context
+
+	mu     sync.Mutex         // guards MessageHandlers and ErrorHandler
+	cancel context.CancelFunc // stops the read loop
+	done   chan struct{}      // closed when the read loop exits
 }
 
 type ConsumerHandler func(message Message)
@@ -168,42 +173,71 @@ func NewConsumer(servers, topic string, configs ...*ConsumerConfig) *Consumer {
 	}
 
 	c.Reader = kafka.NewReader(*c.Config)
-	c.Context = context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Context, c.cancel = ctx, cancel
+	c.done = make(chan struct{})
+	reader := c.Reader
 	go func() {
+		defer close(c.done)
+		defer reader.Close()
 		for {
-			select {
-			case <-c.Context.Done():
-				c.Reader.Close()
-			default:
-				msg, err := c.Reader.ReadMessage(context.Background())
-				if err != nil {
-					if c.ErrorHandler != nil && !c.ErrorHandler(err) {
-						return
-					}
-				} else {
-					for _, handler := range c.MessageHandlers {
-						handler(Message(msg))
-					}
-				}
+			msg, err := reader.ReadMessage(ctx)
+			if ctx.Err() != nil {
+				return
 			}
-
+			if err != nil {
+				if !c.handleError(err) {
+					return
+				}
+			} else {
+				c.handle(Message(msg))
+			}
 		}
 	}()
 
 	return &c
 }
 
-func (c *Consumer) OnError(fn func(err error) bool) {
-	c.ErrorHandler = fn
+// handle passes msg to every message handler.
+func (c *Consumer) handle(msg Message) {
+	c.mu.Lock()
+	handlers := make([]ConsumerHandler, len(c.MessageHandlers))
+	copy(handlers, c.MessageHandlers)
+	c.mu.Unlock()
+	for _, handler := range handlers {
+		handler(msg)
+	}
 }
 
+// handleError reports err to the error handler; false means stop reading.
+func (c *Consumer) handleError(err error) bool {
+	c.mu.Lock()
+	fn := c.ErrorHandler
+	c.mu.Unlock()
+	if fn != nil && !fn(err) {
+		return false
+	}
+	return true
+}
+
+func (c *Consumer) OnError(fn func(err error) bool) {
+	c.mu.Lock()
+	c.ErrorHandler = fn
+	c.mu.Unlock()
+}
+
+// Close stops the read loop and closes the reader. It does not wait for a
+// running handler to return and is safe to call more than once.
 func (c *Consumer) Close() {
-	c.Context.Done()
-	return
+	if c.cancel != nil {
+		c.cancel()
+	}
 }
 
 func (c *Consumer) OnMessage(fn ConsumerHandler) {
+	c.mu.Lock()
 	c.MessageHandlers = append(c.MessageHandlers, fn)
+	c.mu.Unlock()
 }
 
 func (c *ConsumerConfig) Brokers(input []string) *ConsumerConfig {
