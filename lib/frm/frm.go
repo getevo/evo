@@ -169,6 +169,9 @@ func Decode(vs url.Values, dst any) error {
 func (dec Decoder) init() error {
 	// iterate over the form's values and decode it
 	for k, v := range dec.values {
+		if len(v) == 0 {
+			continue
+		}
 		dec.path = k
 		dec.currValues = v
 		dec.curr = dec.main
@@ -306,9 +309,9 @@ func (dec *Decoder) traverse() error {
 	if dec.index != "" {
 		switch dec.curr.Kind() {
 		case reflect.Array:
-			index, err := strconv.Atoi(dec.index)
+			index, err := dec.parseIndex("array")
 			if err != nil {
-				return newError(ErrCodeArrayIndex, dec.field, dec.path, "array index is not a number: %s", err)
+				return err
 			}
 			if dec.curr.Len() <= index {
 				return newError(ErrCodeArrayIndex, dec.field, dec.path, "array index is out of bounds")
@@ -316,9 +319,9 @@ func (dec *Decoder) traverse() error {
 
 			dec.curr = dec.curr.Index(index)
 		case reflect.Slice:
-			index, err := strconv.Atoi(dec.index)
+			index, err := dec.parseIndex("slice")
 			if err != nil {
-				return newError(ErrCodeArrayIndex, dec.field, dec.path, "slice index is not a number: %s", err)
+				return err
 			}
 			if dec.curr.Len() <= index {
 				err := dec.expandSlice(index + 1)
@@ -423,14 +426,20 @@ func (dec *Decoder) decode() error {
 	case reflect.Array:
 		if dec.index == "" {
 			// not has index, so to decode all values in the slice
+			if len(dec.currValues) > dec.curr.Len() {
+				return newError(ErrCodeArraySize, dec.field, dec.path, "%d values do not fit in array of length %d", len(dec.currValues), dec.curr.Len())
+			}
 			if err := dec.setValues(); err != nil {
 				return err
 			}
 		} else {
 			// has index, so to decode value by index indicated
-			index, err := strconv.Atoi(dec.index)
+			index, err := dec.parseIndex("array")
 			if err != nil {
-				return newError(ErrCodeArrayIndex, dec.field, dec.path, "array index is not a number: %s", err)
+				return err
+			}
+			if dec.curr.Len() <= index {
+				return newError(ErrCodeArrayIndex, dec.field, dec.path, "array index is out of bounds")
 			}
 			dec.curr = dec.curr.Index(index)
 			return dec.decode()
@@ -448,9 +457,9 @@ func (dec *Decoder) decode() error {
 			}
 		} else {
 			// has index, so to decode value by index indicated
-			index, err := strconv.Atoi(dec.index)
+			index, err := dec.parseIndex("slice")
 			if err != nil {
-				return newError(ErrCodeArrayIndex, dec.field, dec.path, "slice index is not a number: %s", err)
+				return err
 			}
 			// only for slices
 			if dec.curr.Len() <= index {
@@ -569,6 +578,11 @@ func (dec *Decoder) findStructField() error {
 	for i := 0; i < num; i++ {
 		field := dec.curr.Type().Field(i)
 
+		// unexported fields cannot be set; treat them as unknown
+		if !field.Anonymous && !field.IsExported() {
+			continue
+		}
+
 		if field.Name == dec.field || text.SnakeCase(field.Name) == dec.field {
 			tag := field.Tag.Get(dec.opts.TagName)
 			if tag == "-" {
@@ -584,6 +598,10 @@ func (dec *Decoder) findStructField() error {
 			dec.curr = dec.curr.FieldByIndex(field.Index)
 			if dec.curr.Kind() == reflect.Ptr {
 				if dec.curr.IsNil() {
+					if !dec.curr.CanSet() {
+						dec.curr = tmp
+						continue
+					}
 					dec.curr.Set(reflect.New(dec.curr.Type().Elem()))
 				}
 				dec.curr = dec.curr.Elem()
@@ -623,10 +641,25 @@ func (dec *Decoder) findStructField() error {
 	return newError(ErrCodeUnknownField, dec.field, dec.path, "unknown field")
 }
 
+// parseIndex parses the current slice/array index. kind is used in the error message.
+func (dec *Decoder) parseIndex(kind string) (int, error) {
+	index, err := strconv.Atoi(dec.index)
+	if err != nil {
+		return 0, newError(ErrCodeArrayIndex, dec.field, dec.path, "%s index is not a number: %s", kind, err)
+	}
+	if index < 0 {
+		return 0, newError(ErrCodeArrayIndex, dec.field, dec.path, "%s index is negative", kind)
+	}
+	return index, nil
+}
+
 // expandSlice expands the length and capacity of the current slice.
 func (dec *Decoder) expandSlice(length int) error {
 	// Check if the length passed by arguments is greater than the current
 	// length.
+	if length < 0 { // index+1 overflowed
+		return errors.New("array size is out of range")
+	}
 	currLen := dec.curr.Len()
 	if currLen > length {
 		return nil

@@ -2,13 +2,14 @@ package dot
 
 import (
 	"errors"
-	"github.com/getevo/evo/v2/lib/generic"
+	"fmt"
 	"github.com/getevo/evo/v2/lib/reflections"
 	"github.com/getevo/evo/v2/lib/text"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -25,7 +26,9 @@ func Get(obj any, prop string) (any, error) {
 		var matches = arrayRegex.FindAllStringSubmatch(item, -1)
 
 		if len(matches) > 0 {
-			arr = append(arr, strings.Split(item, "[")[0])
+			if head := strings.Split(item, "[")[0]; head != "" {
+				arr = append(arr, head)
+			}
 
 			for _, m := range matches {
 				arr = append(arr, m[1])
@@ -51,29 +54,77 @@ func Get(obj any, prop string) (any, error) {
 	return obj, nil
 }
 
-// Loop through this to get properties via dot notation
+// Loop through this to get properties via dot notation.
+// Nil values and missing keys/indexes yield nil without error.
 func getProperty(obj any, prop string) (any, error) {
-	var _type = reflect.TypeOf(obj)
-	if _type.Kind() == reflect.Array || _type.Kind() == reflect.Slice {
-		val := reflect.ValueOf(obj)
-		idx := val.Index(generic.Parse(prop).Int())
-		if !idx.IsValid() {
+	val := reflect.ValueOf(obj)
+	for val.Kind() == reflect.Ptr || val.Kind() == reflect.Interface {
+		if val.IsNil() {
 			return nil, nil
 		}
-		return idx.Interface(), nil
+		val = val.Elem()
 	}
-	if _type.Kind() == reflect.Map {
-		val := reflect.ValueOf(obj)
 
-		valueOf := val.MapIndex(reflect.ValueOf(prop))
+	switch val.Kind() {
+	case reflect.Invalid:
+		return nil, nil
+	case reflect.Array, reflect.Slice:
+		idx, err := strconv.Atoi(prop)
+		if err != nil {
+			return nil, fmt.Errorf("invalid index %q", prop)
+		}
+		if idx < 0 || idx >= val.Len() {
+			return nil, nil
+		}
+		return val.Index(idx).Interface(), nil
+	case reflect.Map:
+		key, err := mapKey(val.Type().Key(), prop)
+		if err != nil {
+			return nil, err
+		}
+		valueOf := val.MapIndex(key)
 		if !valueOf.IsValid() {
 			return nil, nil
 		}
 		return valueOf.Interface(), nil
+	case reflect.Struct:
+		prop = cases.Title(language.English, cases.NoLower).String(prop)
+		field := val.FieldByName(prop)
+		if !field.IsValid() || !field.CanInterface() {
+			return nil, fmt.Errorf("no such field: %s in obj", prop)
+		}
+		return field.Interface(), nil
 	}
+	return nil, fmt.Errorf("cannot get %q from %s", prop, val.Kind())
+}
 
-	prop = cases.Title(language.English, cases.NoLower).String(prop)
-	return reflections.GetField(obj, prop)
+// mapKey converts a path segment to a map key of type kt.
+func mapKey(kt reflect.Type, prop string) (reflect.Value, error) {
+	switch kt.Kind() {
+	case reflect.String:
+		return reflect.ValueOf(prop).Convert(kt), nil
+	case reflect.Interface:
+		if kt.NumMethod() == 0 {
+			return reflect.ValueOf(prop), nil
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(prop, 10, kt.Bits())
+		if err != nil {
+			return reflect.Value{}, fmt.Errorf("invalid map key %q: %w", prop, err)
+		}
+		k := reflect.New(kt).Elem()
+		k.SetInt(n)
+		return k, nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		n, err := strconv.ParseUint(prop, 10, kt.Bits())
+		if err != nil {
+			return reflect.Value{}, fmt.Errorf("invalid map key %q: %w", prop, err)
+		}
+		k := reflect.New(kt).Elem()
+		k.SetUint(n)
+		return k, nil
+	}
+	return reflect.Value{}, fmt.Errorf("unsupported map key type %s", kt)
 }
 
 func Set(input any, prop string, value any) error {

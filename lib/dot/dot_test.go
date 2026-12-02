@@ -1,6 +1,7 @@
 package dot_test
 
 import (
+	"fmt"
 	"github.com/getevo/evo/v2/lib/dot"
 	"github.com/stretchr/testify/assert"
 	"testing"
@@ -76,4 +77,69 @@ func TestSet(t *testing.T) {
 	// Test case 4: errors
 	assert.Error(t, dot.Set(&obj3, "Missing.InnerProp", "x"))
 	assert.Error(t, dot.Set(&obj3, "Name", 5)) // wrong type
+}
+
+func TestGetNoPanic(t *testing.T) {
+	type Inner struct{ V string }
+	type Outer struct {
+		Ptr   *Inner
+		List  []string
+		Ints  map[int]string
+		Named map[uint8]int
+	}
+	o := Outer{List: []string{"a", "b"}, Ints: map[int]string{1: "one"}, Named: map[uint8]int{7: 70}}
+
+	cases := []struct {
+		obj  any
+		path string
+	}{
+		{nil, "a"},
+		{(*Outer)(nil), "Ptr"},
+		{o, "Ptr.V"},
+		{&o, "Ptr.V"},
+		{o, "List[5]"},
+		{o, "List[-1]"},
+		{o, "List[x]"},
+		{o, "List.9"},
+		{o, "Ints.2"},
+		{o, "Ints.x"},
+		{o, "Named.300"},
+		{map[float64]string{1: "a"}, "1"},
+		{"str", "x"},
+		{[]any{nil}, "[0].a"},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%T/%s", c.obj, c.path), func(t *testing.T) {
+			assert.NotPanics(t, func() { _, _ = dot.Get(c.obj, c.path) })
+		})
+	}
+
+	v, err := dot.Get(o, "Ints.1")
+	assert.NoError(t, err)
+	assert.Equal(t, "one", v)
+	v, err = dot.Get(o, "Ints[1]")
+	assert.NoError(t, err)
+	assert.Equal(t, "one", v)
+	v, err = dot.Get(&o, "Named.7")
+	assert.NoError(t, err)
+	assert.Equal(t, 70, v)
+	v, err = dot.Get(o, "List[1]")
+	assert.NoError(t, err)
+	assert.Equal(t, "b", v)
+	v, err = dot.Get([]string{"x", "y"}, "[1]")
+	assert.NoError(t, err)
+	assert.Equal(t, "y", v)
+
+	v, err = dot.Get(o, "List[5]")
+	assert.NoError(t, err)
+	assert.Nil(t, v)
+	v, err = dot.Get(o, "Ptr.V")
+	assert.NoError(t, err)
+	assert.Nil(t, v)
+	_, err = dot.Get(o, "List[x]")
+	assert.Error(t, err)
+	_, err = dot.Get(o, "Ints.x")
+	assert.Error(t, err)
+	_, err = dot.Get(o, "Missing")
+	assert.Error(t, err)
 }
