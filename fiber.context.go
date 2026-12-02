@@ -315,7 +315,10 @@ func parsePostForm(r *Request) (vs url.Values, err error) {
 		return url.ParseQuery(string(r.Body()))
 	case strings.HasPrefix(ct, "multipart/form-data"):
 		v, err := r.MultipartForm()
-		return url.Values(v.Value), err
+		if err != nil {
+			return nil, err
+		}
+		return url.Values(v.Value), nil
 	}
 	return nil, fmt.Errorf("invalid content type")
 }

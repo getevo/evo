@@ -6,6 +6,7 @@ import (
 	"os/signal"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/getevo/evo/v2/lib/generic"
 	"github.com/getevo/evo/v2/lib/memo"
 	"github.com/gofiber/fiber/v3"
+	frecover "github.com/gofiber/fiber/v3/middleware/recover"
 )
 
 var (
@@ -44,6 +46,10 @@ func Setup(params ...any) error {
 	settings.Register("HTTP", &http)
 	if exists, section := settings.Has("HTTP"); exists {
 		section.Cast(&http)
+		// A missing recover key must keep recovery on, not turn it off.
+		if ok, _ := settings.Has("HTTP.Recover"); !ok {
+			http.Recover = true
+		}
 	} else {
 		// No HTTP section (e.g. no config.yml): use the struct default tags.
 		generic.Parse(defaultTags(http)).Cast(&http)
@@ -70,6 +76,10 @@ func Setup(params ...any) error {
 	}
 
 	app = fiber.New(fiberConfig)
+	// Recovery goes first so it wraps every other middleware and handler.
+	if http.Recover {
+		app.Use(recoverMiddleware())
+	}
 	if settings.Get("Database.Enabled").Bool() {
 		if dbo.GetDriver() == nil {
 			return fmt.Errorf("Database.Enabled is true but no driver passed to evo.Setup()")
@@ -194,6 +204,16 @@ func Run() error {
 			return nil
 		}
 	}
+}
+
+// recoverMiddleware turns a handler panic into a 500 and logs it with the stack.
+func recoverMiddleware() fiber.Handler {
+	return frecover.New(frecover.Config{
+		EnableStackTrace: true,
+		StackTraceHandler: func(c fiber.Ctx, e any) {
+			log.Error("recovered panic", "panic", e, "method", c.Method(), "path", c.Path(), "stack", string(debug.Stack()))
+		},
+	})
 }
 
 // defaultTags returns field name -> `default` tag value for the struct v.

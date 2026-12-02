@@ -215,4 +215,10 @@ type HTTPConfig struct {
 	// If set to true, will print all routes with their method, path and handler.
 	// Default: false
 	EnablePrintRoutes bool `description:"If set to true, will print all routes with their method, path and handler." default:"false" yaml:"enable_print_routes" json:"enable_print_routes"`
+
+	// Recover catches panics in handlers, logs them with a stack trace and
+	// returns 500 instead of crashing the server. A missing key means true.
+	//
+	// Default: true
+	Recover bool `description:"Recover from panics in handlers and return 500." default:"true" yaml:"recover" json:"recover"`
 }
