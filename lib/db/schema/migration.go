@@ -122,9 +122,14 @@ func GetMigrationScript(db *gorm.DB) []string {
 	return queries
 }
 
+// hashTagKeys are the gorm tag settings that affect generated DDL and so must
+// be part of the schema hash.
+var hashTagKeys = []string{"NOT NULL", "FK", "FK_ON_DELETE", "FK_ON_UPDATE", "FULLTEXT", "ON_UPDATE", "CHARSET", "COLLATE", "VECTOR_INDEX"}
+
 // ComputeSchemaHash builds a deterministic hash from all registered GORM models.
 // The hash is dialect-aware (uses Dialector.DataTypeOf) so changes in column
-// types, defaults, sizes, etc. produce a different hash.
+// types, defaults, sizes, indexes, foreign keys, comments, table options and
+// versioned migrations produce a different hash.
 func ComputeSchemaHash(db *gorm.DB) string {
 	// Build a sorted list of table canonical strings
 	type tableEntry struct {
@@ -175,11 +180,18 @@ func ComputeSchemaHash(db *gorm.DB) string {
 			if _, ok := f.TagSettings["NULLABLE"]; ok {
 				notNull = "false"
 			}
-			line := fmt.Sprintf("%s|%s|%s|%d|%d|%d|%s|%s",
+			line := fmt.Sprintf("%s|%s|%s|%d|%d|%d|%s|%s|%t|%t|%t|%q",
 				tableName, f.DBName, dataType,
 				f.Size, f.Precision, f.Scale,
 				notNull, f.DefaultValue,
+				f.PrimaryKey, f.AutoIncrement, f.Unique, f.Comment,
 			)
+			// Tags the dialects read when building DDL beyond the column type.
+			for _, key := range hashTagKeys {
+				if v, ok := f.TagSettings[key]; ok {
+					line += "|" + key + "=" + v
+				}
+			}
 			fields = append(fields, fieldInfo{dbName: f.DBName, line: line})
 		}
 		sort.Slice(fields, func(i, j int) bool {
@@ -190,6 +202,45 @@ func ComputeSchemaHash(db *gorm.DB) string {
 		for _, fi := range fields {
 			buf.WriteString(fi.line)
 			buf.WriteByte('\n')
+		}
+
+		// Indexes (from index/uniqueIndex tags)
+		var indexes []string
+		for _, idx := range stmt.Schema.ParseIndexes() {
+			line := fmt.Sprintf("%s|index|%s|%s|%s|%s|%q|%s", tableName, idx.Name, idx.Class, idx.Type, idx.Where, idx.Comment, idx.Option)
+			for _, opt := range idx.Fields {
+				var col string
+				if opt.Field != nil {
+					col = opt.DBName
+				}
+				line += fmt.Sprintf("|%s:%s:%s:%s:%d", col, opt.Expression, opt.Sort, opt.Collate, opt.Length)
+			}
+			indexes = append(indexes, line)
+		}
+		sort.Strings(indexes)
+		for _, line := range indexes {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+
+		// Table options
+		if v, ok := stmt.Model.(interface{ TableEngine() string }); ok {
+			buf.WriteString(tableName + "|engine|" + v.TableEngine() + "\n")
+		}
+		if v, ok := stmt.Model.(interface{ TableCharset() string }); ok {
+			buf.WriteString(tableName + "|charset|" + v.TableCharset() + "\n")
+		}
+		if v, ok := stmt.Model.(interface{ TableCollation() string }); ok {
+			buf.WriteString(tableName + "|collation|" + v.TableCollation() + "\n")
+		}
+
+		// Versioned migrations: the full list as seen from a fresh table.
+		if caller, ok := el.(interface {
+			Migration(version string) []Migration
+		}); ok {
+			for _, m := range caller.Migration("0.0.0") {
+				buf.WriteString(fmt.Sprintf("%s|migration|%s|%q\n", tableName, m.Version, strings.TrimSpace(m.Query)))
+			}
 		}
 		entries = append(entries, tableEntry{tableName: tableName, canonical: buf.String()})
 	}

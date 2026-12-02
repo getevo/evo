@@ -45,6 +45,10 @@ func (j JSONType[T]) Value() (driver.Value, error) {
 func (j *JSONType[T]) Scan(value any) error {
 	var bytes []byte
 	switch v := value.(type) {
+	case nil:
+		var zero T
+		j.Val = zero
+		return nil
 	case []byte:
 		bytes = v
 	case string:
@@ -113,6 +117,9 @@ func (j JSONSlice[T]) Value() (driver.Value, error) {
 func (j *JSONSlice[T]) Scan(value any) error {
 	var bytes []byte
 	switch v := value.(type) {
+	case nil:
+		*j = nil
+		return nil
 	case []byte:
 		bytes = v
 	case string:
