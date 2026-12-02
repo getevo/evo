@@ -7,14 +7,12 @@ import (
 )
 
 func ParseWildCard(input, expr string) []string {
-	i := 0
-	for _, item := range expr {
-		if item == '*' {
-			i++
-		}
+	parts := strings.Split(expr, "*")
+	i := len(parts) - 1
+	for k := range parts {
+		parts[k] = regexp.QuoteMeta(parts[k])
 	}
-	expr = strings.Replace(expr, "*", "(.+)", -1)
-	r := regexp.MustCompile(expr)
+	r := regexp.MustCompile("^" + strings.Join(parts, "(.+)") + "$")
 	res := r.FindAllStringSubmatch(input, 1)
 	if len(res) == 0 || len(res[0]) != i+1 {
 		var empty []string

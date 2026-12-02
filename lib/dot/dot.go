@@ -150,16 +150,36 @@ func Set(input any, prop string, value any) error {
 			}
 			obj = field
 		} else if obj.Kind() == reflect.Map {
-			v := obj.MapIndex(reflect.ValueOf(key))
+			k, err := mapKey(obj.Type().Key(), key)
+			if err != nil {
+				return err
+			}
+			if err = allocMap(obj); err != nil {
+				return err
+			}
+			v := obj.MapIndex(k)
 			if v.IsValid() {
 				obj = v
 			} else {
-				var m = map[string]any{}
-				obj.SetMapIndex(reflect.ValueOf(key), reflect.ValueOf(m))
-				obj = obj.MapIndex(reflect.ValueOf(key))
+				// Create the missing intermediate map.
+				elem := obj.Type().Elem()
+				var m reflect.Value
+				switch {
+				case elem.Kind() == reflect.Map:
+					m = reflect.MakeMap(elem)
+				case elem.Kind() == reflect.Interface && elem.NumMethod() == 0:
+					m = reflect.ValueOf(map[string]any{})
+				default:
+					return fmt.Errorf("cannot create %q: map value type is %s", key, elem)
+				}
+				obj.SetMapIndex(k, m)
+				obj = m
 			}
 
 		} else {
+			if !obj.IsValid() || !obj.CanInterface() {
+				return fmt.Errorf("cannot get %q from nil", key)
+			}
 			var ref, err = getProperty(obj.Interface(), key)
 			if err != nil {
 				return err
@@ -171,8 +191,14 @@ func Set(input any, prop string, value any) error {
 	}
 
 	obj = deref(obj)
+	if obj.Kind() == reflect.Map {
+		return setMapIndex(obj, last, value)
+	}
 	if obj.Kind() == reflect.Struct && obj.CanAddr() {
 		return setProperty(obj.Addr().Interface(), last, value)
+	}
+	if !obj.IsValid() || !obj.CanInterface() {
+		return fmt.Errorf("cannot set %q on nil", last)
 	}
 	return setProperty(obj.Interface(), last, value)
 
@@ -192,14 +218,44 @@ func deref(v reflect.Value) reflect.Value {
 	return v
 }
 
+// allocMap makes a nil map usable when it can be set (e.g. a struct field).
+func allocMap(m reflect.Value) error {
+	if !m.IsNil() {
+		return nil
+	}
+	if !m.CanSet() {
+		return errors.New("cannot set into nil map")
+	}
+	m.Set(reflect.MakeMap(m.Type()))
+	return nil
+}
+
+// setMapIndex sets m[prop] = val, converting prop to the map's key type.
+func setMapIndex(m reflect.Value, prop string, val any) error {
+	k, err := mapKey(m.Type().Key(), prop)
+	if err != nil {
+		return err
+	}
+	if err = allocMap(m); err != nil {
+		return err
+	}
+	elem := m.Type().Elem()
+	v := reflect.ValueOf(val)
+	// A nil val leaves v invalid, which deletes the key (unchanged behavior).
+	if v.IsValid() && !v.Type().AssignableTo(elem) {
+		return fmt.Errorf("cannot use %s as %s for key %q", v.Type(), elem, prop)
+	}
+	m.SetMapIndex(k, v)
+	return nil
+}
+
 func setProperty(obj any, prop string, val any) error {
 	var ref = reflect.ValueOf(obj)
 	if ref.Kind() == reflect.Map {
-		ref.SetMapIndex(reflect.ValueOf(prop), reflect.ValueOf(val))
-		return nil
+		return setMapIndex(ref, prop, val)
 	}
 
-	if reflect.TypeOf(obj).Kind() != reflect.Ptr {
+	if obj == nil || reflect.TypeOf(obj).Kind() != reflect.Ptr {
 		return errors.New("object must be a pointer to a struct")
 	}
 	prop = cases.Title(language.English, cases.NoLower).String(prop)

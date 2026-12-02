@@ -336,13 +336,17 @@ func TypeOf(input any) *Type {
 //	@param input
 //	@return bool
 func (t *Type) Is(input any) bool {
+	if t.iType == nil {
+		return false
+	}
 	switch v := input.(type) {
 	case reflect.Kind:
 		return v == t.iType.Kind()
 	case string:
 		return t.iType.String() == v
 	}
-	return TypeOf(input).iType.String() == t.iType.String()
+	other := reflect.TypeOf(input)
+	return other != nil && other.String() == t.iType.String()
 }
 
 // Indirect get type of object considering if it is pointer
@@ -351,8 +355,12 @@ func (t *Type) Is(input any) bool {
 //	@return *Type
 func (t *Type) Indirect() *Type {
 	if t.Is(reflect.Ptr) {
+		ref := reflect.ValueOf(t.input)
+		if ref.IsNil() {
+			return &Type{iType: t.iType.Elem()}
+		}
 		var el = Type{
-			input: reflect.ValueOf(t.input).Elem().Interface(),
+			input: ref.Elem().Interface(),
 		}
 		el.iType = reflect.TypeOf(el.input)
 		return &el
@@ -433,8 +441,8 @@ func (v Value) Value() (driver.Value, error) {
 }
 
 func (v Value) Is(s string) bool {
-	var typ = reflect.TypeOf(v.Input).String()
-	return typ == s
+	var typ = reflect.TypeOf(v.Input)
+	return typ != nil && typ.String() == s
 }
 
 func (v Value) SameAs(s any) bool {
@@ -443,13 +451,26 @@ func (v Value) SameAs(s any) bool {
 
 func (v Value) Prop(property string) Value {
 	ref := v.Indirect()
+	var val reflect.Value
 	if ref.Kind() == reflect.Struct {
-		return Parse(ref.FieldByName(property).Interface())
+		val = ref.FieldByName(property)
 	}
-	if ref.Kind() == reflect.Map {
-		return Parse(ref.MapIndex(reflect.ValueOf(property)).Interface())
+	if k, ok := stringMapKey(ref, property); ok {
+		val = ref.MapIndex(k)
 	}
-	return Parse(nil)
+	if !val.IsValid() || !val.CanInterface() {
+		return Parse(nil)
+	}
+	return Parse(val.Interface())
+}
+
+// stringMapKey returns property as a key of map ref, if ref is a map with
+// string keys.
+func stringMapKey(ref reflect.Value, property string) (reflect.Value, bool) {
+	if ref.Kind() != reflect.Map || ref.Type().Key().Kind() != reflect.String {
+		return reflect.Value{}, false
+	}
+	return reflect.ValueOf(property).Convert(ref.Type().Key()), true
 }
 
 func (v Value) PropByTag(tagName, tagValue string) Value {
@@ -673,9 +694,14 @@ func (v Value) Cast(dst any) error {
 
 func (v Value) Props() []reflect.StructField {
 	var typ = v.IndirectType()
-	var val = v.Indirect()
+	if typ == nil {
+		return nil
+	}
 	if typ.Kind() == reflect.Map {
 		var ref = v.Indirect()
+		if !ref.IsValid() {
+			return nil
+		}
 
 		var keys []reflect.StructField
 		for _, item := range ref.MapKeys() {
@@ -686,10 +712,19 @@ func (v Value) Props() []reflect.StructField {
 		}
 		return keys
 	}
+	return structFields(typ)
+}
+
+// structFields lists typ's fields, flattening nested struct fields. It works
+// on the type alone, so nil pointers and unexported fields are safe.
+func structFields(typ reflect.Type) []reflect.StructField {
+	if typ.Kind() != reflect.Struct {
+		return nil
+	}
 	var fields []reflect.StructField
 	for i := 0; i < typ.NumField(); i++ {
 		if typ.Field(i).Type.Kind() == reflect.Struct {
-			fields = append(fields, Parse(val.Field(i).Interface()).Props()...)
+			fields = append(fields, structFields(typ.Field(i).Type)...)
 		} else {
 			fields = append(fields, typ.Field(i))
 		}
@@ -700,8 +735,16 @@ func (v Value) Props() []reflect.StructField {
 
 func (v Value) HasProp(name string) bool {
 	var typ = v.IndirectType()
+	if typ == nil {
+		return false
+	}
 	if typ.Kind() == reflect.Map {
-		return v.Indirect().MapIndex(reflect.ValueOf(name)).IsValid()
+		ref := v.Indirect()
+		k, ok := stringMapKey(ref, name)
+		return ok && ref.MapIndex(k).IsValid()
+	}
+	if typ.Kind() != reflect.Struct {
+		return false
 	}
 	for i := 0; i < typ.NumField(); i++ {
 		var field = typ.Field(i)
@@ -714,6 +757,9 @@ func (v Value) HasProp(name string) bool {
 
 func (v Value) GetName(name string) string {
 	var typ = v.IndirectType()
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return ""
+	}
 
 	toMatch := strings.ReplaceAll(strings.ToLower(name), "_", "")
 
@@ -747,7 +793,7 @@ func (v Value) IndirectType() reflect.Type {
 
 func indirectType(input any) reflect.Type {
 	var ref = reflect.TypeOf(input)
-	for ref.Kind() == reflect.Ptr {
+	for ref != nil && ref.Kind() == reflect.Ptr {
 		ref = ref.Elem()
 	}
 	return ref
@@ -775,6 +821,9 @@ func (v Value) IsZero() bool {
 
 func (v Value) IsAny(s ...any) bool {
 	var t = v.IndirectType()
+	if t == nil {
+		return false
+	}
 	var kind = t.Kind()
 	for _, item := range s {
 		switch v := item.(type) {
@@ -787,7 +836,7 @@ func (v Value) IsAny(s ...any) bool {
 				return true
 			}
 		default:
-			if TypeOf(v).iType.String() == t.String() {
+			if it := reflect.TypeOf(v); it != nil && it.String() == t.String() {
 				return true
 			}
 		}
@@ -796,20 +845,21 @@ func (v Value) IsAny(s ...any) bool {
 }
 
 func (v Value) New() Value {
-	return Value{Input: reflect.New(v.IndirectType()).Interface()}
+	var typ = v.IndirectType()
+	if typ == nil {
+		return Value{}
+	}
+	return Value{Input: reflect.New(typ).Interface()}
 }
 
 func (v Value) FieldNames() []string {
 	var typ = v.IndirectType()
-	var val = v.Indirect()
+	if typ == nil {
+		return nil
+	}
 	var fields []string
-	for i := 0; i < typ.NumField(); i++ {
-		if typ.Field(i).Type.Kind() == reflect.Struct {
-			fields = append(fields, Parse(val.Field(i).Interface()).FieldNames()...)
-		} else {
-			fields = append(fields, typ.Field(i).Name)
-		}
-
+	for _, f := range structFields(typ) {
+		fields = append(fields, f.Name)
 	}
 	return fields
 }

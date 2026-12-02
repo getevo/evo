@@ -2,7 +2,6 @@ package tpl
 
 import (
 	"io"
-	"os"
 	"reflect"
 	"strings"
 )
@@ -357,11 +356,10 @@ func executeInclude(n IncludeNode, ctx *Context, w io.Writer) {
 	if path == "" {
 		return
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return // silently skip missing files (require and include behave the same)
-	}
-	sub := CompileEngine(string(data))
+	// fileCache compiles each file once and recompiles only when its mtime
+	// changes. A missing file yields an empty engine, so it is silently skipped
+	// (require and include behave the same).
+	sub := fileCache.get(path)
 	// Run the included template in a child context whose includeDepth is one
 	// greater than the caller's. child() propagates includeDepth automatically,
 	// so any further includes or requires encountered anywhere inside the

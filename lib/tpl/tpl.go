@@ -217,24 +217,20 @@ type Template struct {
 
 // Parse compiles src into a Template and caches the result up to the configured cache size.
 func Parse(src string) *Template {
-	if cacheLimit > 0 {
-		cacheMu.RLock()
-		if t, ok := cache[src]; ok {
-			cacheMu.RUnlock()
-			return t
-		}
-		cacheMu.RUnlock()
+	cacheMu.RLock()
+	t, ok := cache[src]
+	cacheMu.RUnlock()
+	if ok {
+		return t
 	}
 
-	t := compile(src)
+	t = compile(src)
 
-	if cacheLimit > 0 {
-		cacheMu.Lock()
-		if _, ok := cache[src]; !ok && len(cache) < cacheLimit {
-			cache[src] = t
-		}
-		cacheMu.Unlock()
+	cacheMu.Lock()
+	if _, ok := cache[src]; !ok && len(cache) < cacheLimit {
+		cache[src] = t
 	}
+	cacheMu.Unlock()
 
 	return t
 }

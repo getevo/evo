@@ -1,6 +1,7 @@
 package stract
 
 import (
+	"fmt"
 	"github.com/getevo/json"
 	"io/ioutil"
 	"path/filepath"
@@ -73,6 +74,25 @@ type Token struct {
 }
 
 func OpenAndParse(path string) (*Context, error) {
+	return openAndParse(path, nil)
+}
+
+// openAndParse parses path. chain holds the cleaned absolute paths of the
+// files currently being imported, so an import cycle returns an error.
+func openAndParse(path string, chain map[string]bool) (*Context, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if chain[abs] {
+		return nil, fmt.Errorf("import cycle: %s", path)
+	}
+	if chain == nil {
+		chain = map[string]bool{}
+	}
+	chain[abs] = true
+	defer delete(chain, abs)
+
 	var dir = filepath.Dir(path)
 	file, err := ioutil.ReadFile(path)
 	if err != nil {
@@ -90,7 +110,8 @@ func OpenAndParse(path string) (*Context, error) {
 	for pos, line := range lines {
 		var tokens = getTokens(line)
 		var varyDict = VaryDict{}
-		for _, token := range tokens {
+		for ti := 0; ti < len(tokens); ti++ {
+			var token = tokens[ti]
 			var last = string(stack.Last())
 
 			switch token.Value {
@@ -109,7 +130,11 @@ func OpenAndParse(path string) (*Context, error) {
 					ptr = ptr.Parent
 				}
 			case "@import":
-				var context, err = OpenAndParse(filepath.Join(dir, tokens[pos+1].Value))
+				if ti+1 >= len(tokens) {
+					return nil, fmt.Errorf("%s:%d: @import requires a path", path, pos+1)
+				}
+				ti++ // the path is consumed here, not parsed as a key
+				var context, err = openAndParse(filepath.Join(dir, tokens[ti].Value), chain)
 				if err != nil {
 					return nil, err
 				}
