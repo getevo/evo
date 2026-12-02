@@ -3,6 +3,7 @@ package evo
 import (
 	"fmt"
 	"github.com/getevo/evo/v2/lib/errors"
+	"io"
 	"net/url"
 	"reflect"
 	"strings"
@@ -193,6 +194,12 @@ func (r *Request) WriteResponse(resp ...any) {
 				}
 
 				if v.RedirectURL != "" {
+					if v.StatusCode == 0 {
+						r.Status(StatusTemporaryRedirect)
+					}
+					for header, value := range v.Headers {
+						r.SetHeader(header, value)
+					}
 					r.Location(v.RedirectURL)
 					return
 				}
@@ -211,10 +218,16 @@ func (r *Request) WriteResponse(resp ...any) {
 
 				if len(v.Errors) > 0 {
 					r.Response.Success = false
-					r.Status(StatusBadRequest)
+					if v.StatusCode == 0 {
+						r.Status(StatusBadRequest)
+					}
 					r.Response.Error = append(r.Response.Error, v.Errors...)
 				}
-				r.Write(v.Data)
+				if reader, ok := v.Data.(io.Reader); ok {
+					r.Write(reader)
+				} else {
+					r.Write(v.GetData())
+				}
 				return
 			} else {
 				r.Response.Data = item
@@ -255,6 +268,7 @@ func (r *Request) Error(err any, code ...int) bool {
 		return false
 	}
 	r._break = true
+	r.Response.Success = false
 	if len(code) > 0 {
 		r.status = code[0]
 	} else if r.status < 400 {

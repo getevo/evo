@@ -4,8 +4,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/getevo/json"
+	"mime"
 	"reflect"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -57,7 +60,7 @@ func Redirect(to string, code ...int) *Response {
 	return response
 }
 
-// RedirectPermanent returns a 301 Permanent Redirect response
+// RedirectPermanent returns a 308 Permanent Redirect response
 func RedirectPermanent(to string) *Response {
 	return &Response{
 		RedirectURL: to,
@@ -190,7 +193,7 @@ func (response *Response) Redirect(to string, code ...int) *Response {
 	return response
 }
 
-// RedirectPermanent sets a 301 Permanent Redirect
+// RedirectPermanent sets a 308 Permanent Redirect
 func (response *Response) RedirectPermanent(to string) *Response {
 	return response.Redirect(to, fiber.StatusPermanentRedirect)
 }
@@ -224,8 +227,19 @@ func (response *Response) ShowInBrowser() *Response {
 }
 
 // Filename sets Content-Disposition header for file download with specified filename
+// The name is stripped of control characters and quoted/encoded safely (RFC 6266/5987).
 func (response *Response) Filename(filename string) *Response {
-	return response.Header("Content-Disposition", "attachment; filename=\""+filename+"\"")
+	filename = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return -1
+		}
+		return c
+	}, filename)
+	value := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if value == "" {
+		value = "attachment"
+	}
+	return response.Header("Content-Disposition", value)
 }
 
 // ResponseSerializer returns the response itself (implements HTTPSerializer interface)

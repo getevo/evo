@@ -609,7 +609,10 @@ func (r *Request) Write(body any) {
 		r.Status(r.status)
 	}
 	if r.beforeResponse != nil {
-		r.beforeResponse(data)
+		// nil means "leave the body unchanged"; return []byte{} to send an empty body.
+		if out := r.beforeResponse(data); out != nil {
+			data = out
+		}
 	}
 	r.Context.Response().SetBody(data)
 }
