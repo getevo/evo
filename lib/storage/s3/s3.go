@@ -102,6 +102,9 @@ func (driver *Driver) RemoveAll(path string) error {
 	if err != nil {
 		return err
 	}
+	if path == driver.rootKey() {
+		return fmt.Errorf("refusing to remove the storage root")
+	}
 	var prefix = dirPrefix(path)
 	return driver.eachObject(path, func(obj types.Object) error {
 		if *obj.Key != path && !strings.HasPrefix(*obj.Key, prefix) {
@@ -135,21 +138,21 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 				var dir = prefix + rel[:i]
 				if !m[dir] {
 					m[dir] = true
-					result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
+					result = append(result, driver.withRel(lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver), dir))
 				}
 			} else if !ignore {
-				result = append(result, lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
+				result = append(result, driver.withRel(lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver), key))
 			}
 			return nil
 		}
 		for _, dir := range parentDirs(prefix, key) {
 			if !m[dir] {
 				m[dir] = true
-				result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
+				result = append(result, driver.withRel(lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver), dir))
 			}
 		}
 		if !ignore {
-			result = append(result, lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
+			result = append(result, driver.withRel(lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver), key))
 		}
 		return nil
 	})
@@ -181,10 +184,10 @@ func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 			for _, dir := range parentDirs(dirPrefix(root), *obj.Key) {
 				if !m[dir] {
 					m[dir] = true
-					result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
+					result = append(result, driver.withRel(lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver), dir))
 				}
 			}
-			result = append(result, lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
+			result = append(result, driver.withRel(lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver), *obj.Key))
 		}
 		return nil
 	})
@@ -405,7 +408,7 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 	if err != nil {
 		return lib.FileInfo{}, err
 	}
-	return lib.NewFileInfo(path, aws.ToInt64(object.ContentLength), 0644, *object.LastModified, false, nil, driver), nil
+	return driver.withRel(lib.NewFileInfo(path, aws.ToInt64(object.ContentLength), 0644, *object.LastModified, false, nil, driver), path), nil
 
 }
 
@@ -498,11 +501,29 @@ func (driver *Driver) Write(path string, content any) error {
 
 }
 
+// withRel stores the root-relative path of key in fi, so the FileInfo
+// helpers (Write, Remove, ...) resolve it correctly. Path() stays the key.
+func (driver *Driver) withRel(fi lib.FileInfo, key string) lib.FileInfo {
+	var root = driver.rootKey()
+	if root == "" {
+		return fi.WithRelPath(key)
+	}
+	if key == root {
+		return fi.WithRelPath(".")
+	}
+	return fi.WithRelPath(strings.TrimPrefix(key, root+"/"))
+}
+
+// rootKey is the working dir as a clean key prefix without slashes at the ends.
+func (driver *Driver) rootKey() string {
+	return strings.Trim(gopath.Clean("/"+strings.ReplaceAll(driver.Dir, `\`, "/")), "/")
+}
+
 // getRealPath joins p onto the working dir as an S3 key. S3 keys always use
 // "/", so it uses the path package (not filepath) and rejects any path that
 // escapes the working dir.
 func (driver *Driver) getRealPath(p string) (string, error) {
-	var root = strings.Trim(gopath.Clean("/"+strings.ReplaceAll(driver.Dir, `\`, "/")), "/")
+	var root = driver.rootKey()
 	var key = strings.TrimPrefix(gopath.Join(root, strings.ReplaceAll(p, `\`, "/")), "/")
 	if key == "." {
 		key = ""

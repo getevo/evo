@@ -8,6 +8,7 @@ import (
 	"github.com/getevo/json"
 	ftp "github.com/jlaffaye/ftp"
 	"io/fs"
+	gopath "path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -34,8 +35,11 @@ func (driver *Driver) Type() string {
 }
 
 func (driver *Driver) Remove(path string) error {
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	connection, err := driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return err
@@ -44,8 +48,14 @@ func (driver *Driver) Remove(path string) error {
 }
 
 func (driver *Driver) RemoveAll(path string) error {
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	if root, _ := driver.getRealPath(""); path == root {
+		return fmt.Errorf("refusing to remove the storage root")
+	}
+	connection, err := driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return err
@@ -56,10 +66,13 @@ func (driver *Driver) RemoveAll(path string) error {
 
 func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, error) {
 	var relative = path
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
-	defer driver.Close(connection)
 	var result []lib.FileInfo
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return result, err
+	}
+	connection, err := driver.getConnection()
+	defer driver.Close(connection)
 	if err != nil {
 		return result, err
 	}
@@ -71,8 +84,11 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 	}
 
 	for _, item := range list {
-
-		result = append(result, lib.NewFileInfo(path+"/"+item.Name, int64(item.Size), 0644, item.Time, item.Type == ftp.EntryTypeFolder, nil, driver))
+		// some servers (pure-ftpd) list "." and ".."; recursing into them never ends
+		if item.Name == "." || item.Name == ".." {
+			continue
+		}
+		result = append(result, lib.NewFileInfo(path+"/"+item.Name, int64(item.Size), 0644, item.Time, item.Type == ftp.EntryTypeFolder, nil, driver).WithRelPath(gopath.Join(relative, item.Name)))
 
 		if item.Type == ftp.EntryTypeFolder && len(recursive) > 0 && recursive[0] == true {
 			var items, _ = driver.List(relative+"/"+item.Name, true)
@@ -84,10 +100,13 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 
 func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 	var result []lib.FileInfo
-	var globPath = driver.getRealPath(match)
+	globPath, err := driver.getRealPath(match)
+	if err != nil {
+		return result, err
+	}
 	g := glob.NewGlob(globPath)
 	var parts = strings.Split(match, "*")
-	var files, err = driver.List(parts[0], true)
+	files, err := driver.List(parts[0], true)
 	if err != nil {
 		return result, err
 	}
@@ -103,20 +122,24 @@ var settings = lib.StorageSettings(`^(?P<proto>ftp):\/\/(?P<username>[\S\s]+)\:(
 
 func (driver *Driver) Init(input string) error {
 	var params, err = settings.Parse(input)
+	if err != nil {
+		return err
+	}
 	driver.username = params["username"]
 	driver.password = params["password"]
 	if !strings.Contains(params["host"], ":") {
 		params["host"] += ":21"
 	}
 	driver.host = params["host"]
-	if err != nil {
-		return err
-	}
 
 	return driver.SetWorkingDir(params["dir"])
 }
+
+// SetWorkingDir changes the storage root. The path is joined onto the current
+// one and, like the filesystem driver, is not confined to it.
 func (driver *Driver) SetWorkingDir(path string) error {
-	path = driver.getRealPath(path)
+	// Clean turns "" into "." so the server gets "CWD ." and not "CWD "
+	path = gopath.Clean(gopath.Join(driver.Dir, strings.ReplaceAll(path, `\`, "/")))
 	var conn, err = driver.getConnection()
 	defer driver.Close(conn)
 	if err != nil {
@@ -134,8 +157,26 @@ func (driver *Driver) WorkingDir() string {
 	return driver.Dir
 }
 
+// Touch creates an empty file if it does not exist. On an existing file it
+// keeps the content and sets the modified time when the server supports
+// MFMT (or writable MDTM); otherwise it does nothing.
 func (driver *Driver) Touch(path string) error {
-	return driver.Write(path, "")
+	real, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	if !driver.IsFileExists(path) {
+		return driver.Write(path, "")
+	}
+	conn, err := driver.getConnection()
+	defer driver.Close(conn)
+	if err != nil {
+		return err
+	}
+	if !conn.IsSetTimeSupported() {
+		return nil
+	}
+	return conn.SetTime(real, time.Now())
 }
 
 func (driver *Driver) WriteJson(path string, content any) error {
@@ -147,8 +188,11 @@ func (driver *Driver) WriteJson(path string, content any) error {
 }
 
 func (driver *Driver) Append(path string, content any) error {
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	connection, err := driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return err
@@ -185,10 +229,16 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 }
 
 func (driver *Driver) CopyDir(src, dest string) error {
-	driver.MkdirAll(dest)
-
-	src = driver.getRealPath(src)
-	dest = driver.getRealPath(dest)
+	var relDest = dest
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
+	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
+	driver.MkdirAll(relDest)
 
 	c1, err := driver.getConnection()
 	defer driver.Close(c1)
@@ -211,7 +261,6 @@ func (driver *Driver) CopyDir(src, dest string) error {
 	for walker.Next() {
 		t := walker.Stat().Type
 		if t == ftp.EntryTypeFolder {
-			fmt.Println("make dir:", dest+walker.Path()[len(src):])
 			c2.MakeDir(dest + walker.Path()[len(src):])
 		} else if t == ftp.EntryTypeFile {
 
@@ -219,7 +268,6 @@ func (driver *Driver) CopyDir(src, dest string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Println("copy:", walker.Path(), dest+walker.Path()[len(src):])
 			err = c2.Stor(dest+walker.Path()[len(src):], stream)
 			stream.Close()
 			if err != nil {
@@ -227,15 +275,20 @@ func (driver *Driver) CopyDir(src, dest string) error {
 			}
 
 		}
-		//walker.Path()
 	}
 
 	return nil
 }
 
 func (driver *Driver) CopyFile(src, dest string) error {
-	src = driver.getRealPath(src)
-	dest = driver.getRealPath(dest)
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
+	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
 
 	c1, err := driver.getConnection()
 	defer driver.Close(c1)
@@ -262,6 +315,9 @@ func (driver *Driver) CopyFile(src, dest string) error {
 }
 
 func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
+	if _, err := driver.getRealPath(path); err != nil {
+		return lib.FileInfo{}, err
+	}
 	var dir = filepath.Dir(path)
 	var base = filepath.Base(path)
 	var ls, _ = driver.List(dir, false)
@@ -274,6 +330,9 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 }
 
 func (driver *Driver) IsFileExists(path string) bool {
+	if _, err := driver.getRealPath(path); err != nil {
+		return false
+	}
 	var dir = filepath.Dir(path)
 	var base = filepath.Base(path)
 	var ls, _ = driver.List(dir, false)
@@ -287,6 +346,9 @@ func (driver *Driver) IsFileExists(path string) bool {
 }
 
 func (driver *Driver) IsDirExists(path string) bool {
+	if _, err := driver.getRealPath(path); err != nil {
+		return false
+	}
 	var dir = filepath.Dir(path)
 	var base = filepath.Base(path)
 	var ls, _ = driver.List(dir, false)
@@ -303,8 +365,11 @@ func (driver *Driver) IsDir(path string) bool {
 }
 
 func (driver *Driver) ReadAll(path string) ([]byte, error) {
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return nil, err
@@ -326,8 +391,11 @@ func (driver *Driver) ReadAllString(path string) (string, error) {
 }
 
 func (driver *Driver) Mkdir(path string, perm ...fs.FileMode) error {
-	path = driver.getRealPath(path)
-	var connection, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	connection, err := driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return err
@@ -336,34 +404,50 @@ func (driver *Driver) Mkdir(path string, perm ...fs.FileMode) error {
 
 }
 
+// MkdirAll creates path and any missing parents. Folders that already
+// exist are fine.
 func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
-	var relative = filepath.Clean(path)
-	parts := strings.Split(strings.Replace(relative, `/`, `\`, -1), `\`)
+	if _, err := driver.getRealPath(path); err != nil {
+		return err
+	}
 	var connection, err = driver.getConnection()
 	defer driver.Close(connection)
 	if err != nil {
 		return err
 	}
+	// Clean with a leading "/" so the parts are relative to the root;
+	// the check above already rejected paths that climb out of it.
+	var relative = strings.TrimPrefix(gopath.Clean("/"+strings.ReplaceAll(path, `\`, "/")), "/")
+	if relative == "" {
+		return nil
+	}
 	var build = ""
-	for _, item := range parts {
+	for _, item := range strings.Split(relative, "/") {
 		build += "/" + item
-		var p = driver.getRealPath(build)
-		err := connection.MakeDir(p)
+		p, err := driver.getRealPath(build)
 		if err != nil {
 			return err
 		}
+		if err := connection.MakeDir(p); err != nil {
+			// MakeDir fails on a folder that already exists; that is fine.
+			if connection.ChangeDir(p) != nil {
+				return err
+			}
+		}
 	}
-
 	return nil
 }
 
 func (driver *Driver) Write(path string, content any) error {
-	var conn, err = driver.getConnection()
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	conn, err := driver.getConnection()
 	defer driver.Close(conn)
 	if err != nil {
 		return err
 	}
-	path = driver.getRealPath(path)
 	var data *bytes.Reader
 	switch v := content.(type) {
 	case string:
@@ -376,21 +460,20 @@ func (driver *Driver) Write(path string, content any) error {
 	return conn.Stor(path, data)
 }
 
-func (driver *Driver) getRealPath(path string) string {
-	path = filepath.Clean(filepath.Join(driver.Dir, path))
-	path = strings.Replace(path, `\`, `/`, -1)
-	return path
+// getRealPath joins path onto the working dir and rejects any result that
+// escapes it (e.g. "../x" or "a/../../x").
+func (driver *Driver) getRealPath(path string) (string, error) {
+	return lib.ResolvePath(driver.Dir, path)
 }
 
 func (driver *Driver) getConnection() (*ftp.ServerConn, error) {
 	c, err := ftp.Dial(driver.host, ftp.DialWithDisabledEPSV(true), ftp.DialWithTimeout(5*time.Second))
 	if err != nil {
-		fmt.Println("connection  err:", err)
 		return nil, err
 	}
 	err = c.Login(driver.username, driver.password)
 	if err != nil {
-		fmt.Println("login  err:", err)
+		c.Quit()
 		return nil, err
 	}
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"io/fs"
+	gopath "path"
 	"path/filepath"
 	"strings"
 )
@@ -39,11 +40,21 @@ func (driver *Driver) Type() string {
 }
 
 func (driver *Driver) Remove(path string) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return driver.client.Remove(path)
 }
 
 func (driver *Driver) RemoveAll(path string) error {
+	real, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	if root, _ := driver.getRealPath(""); real == root {
+		return fmt.Errorf("refusing to remove the storage root")
+	}
 	files, err := driver.List(path, true)
 	if err != nil {
 		return err
@@ -56,20 +67,23 @@ func (driver *Driver) RemoveAll(path string) error {
 			driver.client.Remove(item.Path())
 		}
 	}
-	return driver.client.RemoveDir(driver.getRealPath(path))
+	return driver.client.RemoveDir(real)
 
 }
 
 func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, error) {
 	var relative = path
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 	files, err := driver.client.List(path)
 	if err != nil {
 		return nil, err
 	}
 	var result []lib.FileInfo
 	for _, item := range files {
-		result = append(result, lib.NewFileInfo(path+"/"+item.Name(), item.Size(), item.Mode(), item.ModTime(), item.IsDir(), item.Sys(), driver))
+		result = append(result, lib.NewFileInfo(path+"/"+item.Name(), item.Size(), item.Mode(), item.ModTime(), item.IsDir(), item.Sys(), driver).WithRelPath(gopath.Join(relative, item.Name())))
 		if item.IsDir() && len(recursive) > 0 && recursive[0] == true {
 			var ls, _ = driver.List(relative+"/"+item.Name(), true)
 			result = append(result, ls...)
@@ -80,10 +94,13 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 
 func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 	var result []lib.FileInfo
-	var globPath = driver.getRealPath(match)
+	globPath, err := driver.getRealPath(match)
+	if err != nil {
+		return result, err
+	}
 	g := glob.NewGlob(globPath)
 	var parts = strings.Split(match, "*")
-	var files, err = driver.List(parts[0], true)
+	files, err := driver.List(parts[0], true)
 	if err != nil {
 		return result, err
 	}
@@ -100,15 +117,15 @@ var settings = lib.StorageSettings(`^(?P<proto>sftp):\/\/(?P<username>[\S\s]+)\:
 func (driver *Driver) Init(input string) error {
 
 	var params, err = settings.Parse(input)
+	if err != nil {
+		return err
+	}
 	driver.username = params["username"]
 	driver.password = params["password"]
 	if !strings.Contains(params["host"], ":") {
 		params["host"] += ":22"
 	}
 	driver.host = params["host"]
-	if err != nil {
-		return err
-	}
 
 	var cfg = client.Config{
 		Username: params["username"],
@@ -132,6 +149,10 @@ func (driver *Driver) WorkingDir() string {
 }
 
 func (driver *Driver) Touch(path string) error {
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return driver.client.Touch(path)
 }
 
@@ -144,7 +165,10 @@ func (driver *Driver) WriteJson(path string, content any) error {
 }
 
 func (driver *Driver) Append(path string, content any) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	var data *bytes.Reader
 	switch v := content.(type) {
 	case string:
@@ -177,11 +201,17 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 }
 
 func (driver *Driver) CopyDir(src, dest string) error {
-	var list, err = driver.List(src, true)
+	path, err := driver.getRealPath(src)
 	if err != nil {
 		return err
 	}
-	var path = driver.getRealPath(src)
+	if _, err = driver.getRealPath(dest); err != nil {
+		return err
+	}
+	list, err := driver.List(src, true)
+	if err != nil {
+		return err
+	}
 	driver.MkdirAll(dest)
 
 	for _, item := range list {
@@ -209,6 +239,9 @@ func (driver *Driver) CopyDir(src, dest string) error {
 }
 
 func (driver *Driver) CopyFile(src, dest string) error {
+	if _, err := driver.getRealPath(dest); err != nil {
+		return err
+	}
 	var content, err = driver.ReadAll(src)
 	if err != nil {
 		return err
@@ -218,16 +251,23 @@ func (driver *Driver) CopyFile(src, dest string) error {
 }
 
 func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
-	path = driver.getRealPath(path)
+	var relative = gopath.Clean(strings.ReplaceAll(path, `\`, "/"))
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return lib.FileInfo{}, err
+	}
 	info, err := driver.client.Stat(path)
 	if err != nil {
 		return lib.FileInfo{}, fmt.Errorf("file not found")
 	}
-	return lib.NewFileInfo(path, info.Size(), info.Mode(), info.ModTime(), info.IsDir(), info.Sys(), driver), nil
+	return lib.NewFileInfo(path, info.Size(), info.Mode(), info.ModTime(), info.IsDir(), info.Sys(), driver).WithRelPath(relative), nil
 }
 
 func (driver *Driver) IsFileExists(path string) bool {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 	info, err := driver.client.Stat(path)
 	if err != nil {
 		return false
@@ -236,7 +276,10 @@ func (driver *Driver) IsFileExists(path string) bool {
 }
 
 func (driver *Driver) IsDirExists(path string) bool {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 	info, err := driver.client.Stat(path)
 	if err != nil {
 		return false
@@ -249,7 +292,10 @@ func (driver *Driver) IsDir(path string) bool {
 }
 
 func (driver *Driver) ReadAll(path string) ([]byte, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 
 	stream, err := driver.client.Download(path)
 
@@ -272,18 +318,27 @@ func (driver *Driver) ReadAllString(path string) (string, error) {
 }
 
 func (driver *Driver) Mkdir(path string, perm ...fs.FileMode) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return driver.client.Mkdir(path)
 
 }
 
 func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return driver.client.MkdirAll(path)
 }
 
 func (driver *Driver) Write(path string, content any) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	var data *bytes.Reader
 	switch v := content.(type) {
 	case string:
@@ -297,8 +352,8 @@ func (driver *Driver) Write(path string, content any) error {
 
 }
 
-func (driver *Driver) getRealPath(path string) string {
-	path = filepath.Clean(filepath.Join(driver.Dir, path))
-	path = strings.Replace(path, `\`, `/`, -1)
-	return path
+// getRealPath joins path onto the working dir and rejects any result that
+// escapes it (e.g. "../x" or "a/../../x").
+func (driver *Driver) getRealPath(path string) (string, error) {
+	return lib.ResolvePath(driver.Dir, path)
 }

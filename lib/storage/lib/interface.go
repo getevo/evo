@@ -38,6 +38,7 @@ type Driver interface {
 
 type FileInfo struct {
 	path    string
+	rel     string // path relative to the storage root, used by the helpers below
 	size    int64
 	mode    fs.FileMode
 	modTime time.Time
@@ -89,35 +90,51 @@ func (f FileInfo) Append(content any) error {
 	if f.IsDir() {
 		return fmt.Errorf("cant write on directory")
 	}
-	return f.storage.Append(f.path, content)
+	return f.storage.Append(f.target(), content)
 }
 
 func (f FileInfo) Write(content any) error {
 	if f.IsDir() {
 		return fmt.Errorf("cant write on directory")
 	}
-	return f.storage.Write(f.path, content)
+	return f.storage.Write(f.target(), content)
 }
 
 func (f FileInfo) Remove() error {
 	if f.IsDir() {
 		return fmt.Errorf("cant delete a directory")
 	}
-	return f.storage.Remove(f.path)
+	return f.storage.Remove(f.target())
 }
 
 func (f FileInfo) RemoveDir() error {
 	if !f.IsDir() {
 		return fmt.Errorf("cant remove dir a file")
 	}
-	return f.storage.RemoveAll(f.path)
+	return f.storage.RemoveAll(f.target())
 }
 
 func (f FileInfo) Touch() error {
 	if f.IsDir() {
 		return fmt.Errorf("cant touch a dir")
 	}
-	return f.storage.Touch(f.path)
+	return f.storage.Touch(f.target())
+}
+
+// WithRelPath returns a copy of f that remembers its path relative to the
+// storage root. Drivers call it so Write, Append, Remove, RemoveDir and Touch
+// on a FileInfo hit the right file. Path() is not changed.
+func (f FileInfo) WithRelPath(rel string) FileInfo {
+	f.rel = rel
+	return f
+}
+
+// target is the path the helpers pass back to the driver.
+func (f FileInfo) target() string {
+	if f.rel != "" {
+		return f.rel
+	}
+	return f.path
 }
 
 func NewFileInfo(path string, size int64, mode fs.FileMode, modTime time.Time, isDir bool, sys any, storage Driver) FileInfo {

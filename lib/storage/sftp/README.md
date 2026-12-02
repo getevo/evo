@@ -31,16 +31,16 @@ Some rules:
 - The first `/` after the host is a separator. To start from the disk root, add a second one: `//srv/data`.
 - The folder can use only letters, digits, `-`, `_`, `.` and `/`. If it has a space or any other character, the folder is cut off there without an error.
 - The password can't contain `:` or `?`. Nothing is URL-decoded.
-- Always write the full `user:password@host` form. A string the driver can't read makes it panic instead of returning an error.
+- A string the driver can't read returns an error.
 - It connects right away, with a 3 second timeout. If the server is down, `NewStorageInstance` returns the error.
 
 ## Things to know
 
-- **No `..` check.** Paths are joined onto the root folder, but `..` can still climb out of it. Clean any path that comes from a user.
+- **`..` is checked.** A path that climbs out of the root folder returns `path "../x" escapes the storage root`. The `Is...` methods return `false`.
 - **Host key is not checked.** The driver accepts any server key. Use it only on a network you trust.
 - **Password only.** There's no way to pass a private key in the connection string.
 - **One call at a time.** All SFTP storages in the app share one lock. Calls from many goroutines are safe, but they wait for each other.
-- **Touch ignores the root folder.** `Touch("a.txt")` works on `a.txt` in the server's start folder, not inside your root. Use `Write(path, "")` for a new empty file in the right place.
+- `Touch` creates an empty file, or sets the time on an existing one. It keeps the content.
 - `Write` does not create missing folders. Call `MkdirAll` first.
 - `Write` and `Append` take `string` or `[]byte` only.
 - `Mkdir` and `MkdirAll` ignore the permission argument.
@@ -50,12 +50,14 @@ Some rules:
 - `List(path, true)` skips subfolders it can't read, without an error.
 - `Stat` returns `file not found` for any error, even a lost connection.
 - `SetMetadata` does nothing. `GetMetadata` returns `name`, `size`, `is_dir`, `mode`, and `mod_time` as Unix seconds.
-- `FileInfo.Path()` includes the root folder. Use `Name()` and build the relative path yourself before you pass it back into the storage.
+- `FileInfo.Path()` includes the root folder. Use `Name()` and build the relative path yourself before you pass it back into the storage. The `FileInfo` helpers (`Write`, `Remove`, `RemoveDir` and so on) already do this for you.
 
 ## Warning: RemoveAll on the root
 
 ```go
-s.RemoveAll("") // deletes everything, then the root folder itself
+s.RemoveAll("") // error: refusing to remove the storage root
 ```
 
-`RemoveAll` also ignores errors on single files inside the folder. It only reports an error if the last step, removing the folder, fails. Always check a path before you pass it to `RemoveAll`.
+`RemoveAll` with `""`, `"/"`, `"."` or anything that cleans to the root returns an error. Older versions deleted everything and then the root folder itself.
+
+`RemoveAll` also ignores errors on single files inside the folder. It only reports an error if the last step, removing the folder, fails.

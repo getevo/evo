@@ -154,6 +154,16 @@ func ReadFile(path string) ([]byte, error) {
 
 // Write bytes to file
 func Write(path string, content any) error {
+	var data []byte
+	switch v := content.(type) {
+	case string:
+		data = []byte(v)
+	case []byte:
+		data = v
+	default:
+		// Check the type first so a bad call leaves the existing file alone.
+		return fmt.Errorf("invalid content type")
+	}
 	// os.Create creates the file or truncates an existing one. The old code
 	// opened existing files read-only, so overwriting always failed.
 	f, err := os.Create(path)
@@ -161,14 +171,7 @@ func Write(path string, content any) error {
 		return err
 	}
 	defer f.Close()
-	switch v := content.(type) {
-	case string:
-		_, err = f.WriteString(v)
-	case []byte:
-		_, err = f.Write(v)
-	default:
-		err = fmt.Errorf("invalid content type")
-	}
+	_, err = f.Write(data)
 	return err
 }
 

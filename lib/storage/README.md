@@ -95,7 +95,7 @@ s.Write("a.txt", "x")  // <root>/a.txt
 s.Write("/a.txt", "x") // same file
 ```
 
-The filesystem and S3 drivers reject any path that climbs out of the root with `..`. You get an error like `path "../x" escapes the storage root`. SFTP and FTP do not check this yet, so don't pass user input to them as a path without cleaning it first.
+Every driver rejects a path that climbs out of the root with `..`. You get an error like `path "../x" escapes the storage root`, and the `Is...` methods return `false`.
 
 ## Writing
 
@@ -107,9 +107,7 @@ err = s.Append("notes.txt", []byte("second line\n")) // add to the end, creates 
 err = s.WriteJson("user.json", map[string]any{"id": 7, "name": "Sara"})
 ```
 
-Be careful on the local disk: `Write("x.txt", 5)` empties `x.txt` first and then returns the error.
-
-`Touch` creates an empty file, or updates the time on a file that's already there. On FTP it empties the file. See the driver table below.
+`Touch` creates an empty file, or updates the time on a file that's already there. It never empties a file. See the driver table below.
 
 ```go
 err := s.Touch("ready.flag")
@@ -155,7 +153,7 @@ for _, f := range files {
 }
 ```
 
-`FileInfo` also has `Write`, `Append`, `Remove`, `RemoveDir` and `Touch`. They pass `Path()` back to the storage. So right now they only work when the root is the very top, like S3 with no prefix. On the local disk they fail. Use the storage methods instead.
+`FileInfo` also has `Write`, `Append`, `Remove`, `RemoveDir` and `Touch`. They work on every driver for a `FileInfo` you got from `Stat`, `List` or `Search`. They use the path inside the root, not `Path()`.
 
 ## Folders
 
@@ -205,7 +203,9 @@ err := s.Remove("a.txt")       // one file
 err = s.RemoveAll("old-logs")  // a folder and everything inside it
 ```
 
-**Warning:** `RemoveAll("")` (or `"/"` or `"."`) deletes the whole storage. On the local disk, SFTP and FTP it deletes the root folder itself too, so every later call fails until you create the folder again. On S3 with no prefix it deletes every object in the bucket. Never pass an empty or unchecked path to `RemoveAll`.
+`RemoveAll("")` (or `"/"`, `"."`, `"a/.."`) returns an error on every driver. It does not touch the root. If you really want to empty the storage, `List("")` and remove each item.
+
+This is a change: older versions deleted the whole storage here (on the local disk, SFTP and FTP even the root folder itself).
 
 ## Metadata
 
@@ -231,9 +231,9 @@ Each driver handles this a bit differently. See the driver pages.
 
 | | fs | s3 | sftp | ftp |
 |---|---|---|---|---|
-| Blocks `..` escape | yes | yes | no | no |
+| Blocks `..` escape | yes | yes | yes | yes |
 | `Write` makes parent folders | no | not needed | no | no |
-| `Touch` on an existing file | updates time | keeps content, updates time | updates time | empties the file |
+| `Touch` on an existing file | updates time | keeps content, updates time | updates time | updates time if the server has MFMT, else does nothing |
 | `*` in `Search` crosses `/` | no | yes | yes | yes |
 | Own metadata keys | no | yes | no | no |
 | `Mkdir` permissions used | yes | no | no | no |

@@ -68,7 +68,7 @@ files, _ := s.List("") // has "uploads/empty" with IsDir() == true
 
 `List` and `Search` follow S3 paging, so there's no 1000-file limit. Each 1000 keys is one more request, so a huge folder is still slow.
 
-`Path()` on each result is the full key, prefix included (`uploads/images/a.png`). Use `Name()` and build the relative path yourself before you pass it back into the storage.
+`Path()` on each result is the full key, prefix included (`uploads/images/a.png`). Use `Name()` and build the relative path yourself before you pass it back into the storage. The `FileInfo` helpers (`Write`, `Remove`, `RemoveDir` and so on) already do this for you.
 
 `Search` uses simple wildcards, and `*` also matches `/`. So `images/*.png` finds `images/2026/a.png` too. Matching folders are added to the result as well. A pattern like `images/*` may also return the `.ignore` marker files.
 
@@ -96,10 +96,10 @@ fmt.Println((*meta)["owner"]) // sara
 ## Warning: RemoveAll on the root
 
 ```go
-s.RemoveAll("") // deletes every key under the prefix
+s.RemoveAll("") // error: refusing to remove the storage root
 ```
 
-With no prefix, this deletes every object in the bucket. Always check a path before you pass it to `RemoveAll`.
+`RemoveAll` with `""`, `"/"`, `"."` or anything that cleans to the root returns an error. Older versions deleted every key under the prefix here, or every object in the bucket with no prefix.
 
 ## Other limits
 

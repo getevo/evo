@@ -42,6 +42,13 @@ func (driver *Driver) RemoveAll(path string) error {
 	if err != nil {
 		return err
 	}
+	// check the resolved path, so "", "/" and "../data" (data being the
+	// root) are all caught
+	if root, err := filepath.Abs(driver.Dir); err != nil {
+		return err
+	} else if rel, err := filepath.Rel(root, path); err != nil || rel == "." {
+		return fmt.Errorf("refusing to remove the storage root")
+	}
 	return os.RemoveAll(path)
 }
 
@@ -63,7 +70,7 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 
 		var finfo []lib.FileInfo
 		for _, item := range list {
-			finfo = append(finfo, lib.NewFileInfo(path+"/"+item.Name(), item.Size(), item.Mode(), item.ModTime(), item.IsDir(), item.Sys(), driver))
+			finfo = append(finfo, driver.newFileInfo(path+"/"+item.Name(), item))
 		}
 		return finfo, nil
 	}
@@ -73,7 +80,7 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 		if err != nil {
 			return err
 		}
-		result = append(result, lib.NewFileInfo(path, item.Size(), item.Mode(), item.ModTime(), item.IsDir(), item.Sys(), driver))
+		result = append(result, driver.newFileInfo(path, item))
 		return nil
 	})
 	return result, err
@@ -94,7 +101,7 @@ func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 		if err != nil {
 			return result, err
 		}
-		result = append(result, lib.NewFileInfo(filepath.Clean(item), f.Size(), f.Mode(), f.ModTime(), f.IsDir(), f.Sys(), driver))
+		result = append(result, driver.newFileInfo(filepath.Clean(item), f))
 	}
 	return result, err
 }
@@ -225,7 +232,7 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 	if err != nil {
 		return lib.FileInfo{}, err
 	}
-	return lib.NewFileInfo(path, stat.Size(), stat.Mode(), stat.ModTime(), stat.IsDir(), stat.Sys(), driver), nil
+	return driver.newFileInfo(path, stat), nil
 }
 
 func (driver *Driver) IsFileExists(path string) bool {
@@ -292,7 +299,25 @@ func (driver *Driver) Write(path string, content any) error {
 	if err != nil {
 		return err
 	}
+	// check the type first: gpath.Write truncates the file before it checks.
+	switch content.(type) {
+	case string, []byte:
+	default:
+		return fmt.Errorf("invalid content type")
+	}
 	return gpath.Write(path, content)
+}
+
+// newFileInfo builds a FileInfo for the real path full. Path() stays the full
+// path; the FileInfo helpers use the path relative to the working dir.
+func (driver *Driver) newFileInfo(full string, item os.FileInfo) lib.FileInfo {
+	var fi = lib.NewFileInfo(full, item.Size(), item.Mode(), item.ModTime(), item.IsDir(), item.Sys(), driver)
+	if root, err := filepath.Abs(driver.Dir); err == nil {
+		if rel, err := filepath.Rel(root, full); err == nil {
+			fi = fi.WithRelPath(filepath.ToSlash(rel))
+		}
+	}
+	return fi
 }
 
 // getRealPath joins path onto the working dir and rejects any result that
