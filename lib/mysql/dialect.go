@@ -1,28 +1,74 @@
 package mysql
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/getevo/evo/v2/lib/db/schema"
 	"github.com/getevo/evo/v2/lib/log"
 	"gorm.io/gorm"
 )
 
+const migrationLockName = "schema_migration_lock"
+
+// AcquireMigrationLock takes the MySQL named lock on one pinned connection.
+// GET_LOCK belongs to a session, so RELEASE_LOCK must run on that same
+// session; through the pool it could land on another one and do nothing.
+// With a single-connection pool (or no *sql.DB) the pool is used directly:
+// pinning its only connection would block the migration itself.
 func (m *MySQLDialect) AcquireMigrationLock(db *gorm.DB) error {
-	var result int
-	if err := db.Raw("SELECT GET_LOCK('schema_migration_lock', 120)").Scan(&result).Error; err != nil {
+	sqlDB, err := db.DB()
+	if err != nil || sqlDB.Stats().MaxOpenConnections == 1 {
+		var result int
+		if err := db.Raw("SELECT GET_LOCK(?, 120)", migrationLockName).Scan(&result).Error; err != nil {
+			return fmt.Errorf("failed to execute GET_LOCK: %w", err)
+		}
+		if result != 1 {
+			return fmt.Errorf("failed to acquire migration lock (GET_LOCK returned %d)", result)
+		}
+		return nil
+	}
+
+	var ctx = context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get a connection for the migration lock: %w", err)
+	}
+	var result sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 120)", migrationLockName).Scan(&result); err != nil {
+		conn.Close()
 		return fmt.Errorf("failed to execute GET_LOCK: %w", err)
 	}
-	if result != 1 {
-		return fmt.Errorf("failed to acquire migration lock (GET_LOCK returned %d)", result)
+	if !result.Valid || result.Int64 != 1 {
+		conn.Close()
+		return fmt.Errorf("failed to acquire migration lock (GET_LOCK returned %v)", result.Int64)
 	}
+	m.lockMu.Lock()
+	m.lockConn = conn
+	m.lockMu.Unlock()
 	return nil
 }
 
 func (m *MySQLDialect) ReleaseMigrationLock(db *gorm.DB) {
-	if err := db.Exec("SELECT RELEASE_LOCK('schema_migration_lock')").Error; err != nil {
+	m.lockMu.Lock()
+	conn := m.lockConn
+	m.lockConn = nil
+	m.lockMu.Unlock()
+
+	if conn == nil {
+		if err := db.Exec("SELECT RELEASE_LOCK(?)", migrationLockName).Error; err != nil {
+			log.Error("failed to release migration lock", "error", err)
+		}
+		return
+	}
+	if _, err := conn.ExecContext(context.Background(), "SELECT RELEASE_LOCK(?)", migrationLockName); err != nil {
 		log.Error("failed to release migration lock", "error", err)
+	}
+	if err := conn.Close(); err != nil {
+		log.Error("failed to close migration lock connection", "error", err)
 	}
 }
 
@@ -38,7 +84,10 @@ func (m *MySQLDialect) BootstrapHistoryTable(db *gorm.DB) error {
 }
 
 // MySQLDialect implements schema.Dialect for MySQL/MariaDB.
-type MySQLDialect struct{}
+type MySQLDialect struct {
+	lockMu   sync.Mutex
+	lockConn *sql.Conn // session holding the migration lock, if pinned
+}
 
 func (m *MySQLDialect) Name() string {
 	return "mysql"

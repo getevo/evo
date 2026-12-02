@@ -2,7 +2,9 @@ package mysql
 
 import (
 	"fmt"
+	"math/big"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +44,7 @@ func fromStatementToTable(stmt *gorm.Statement) ddlTable {
 		if strings.Contains(datatype, "enum") {
 			datatype = schema.CleanEnum(datatype)
 		} else {
-			datatype = strings.Split(datatype, " ")[0]
+			datatype = cleanDataType(datatype)
 		}
 
 		switch datatype {
@@ -181,6 +183,23 @@ func fromStatementToTable(stmt *gorm.Statement) ddlTable {
 
 	}
 
+	// Columns tagged `fulltext` share one FULLTEXT index. It is named after its
+	// first column, which is the name MySQL gave the inline FULLTEXT index that
+	// older versions put in CREATE TABLE, so existing indexes are kept.
+	var fullText schema.Columns
+	for _, column := range t.Columns {
+		if column.FullText {
+			fullText = append(fullText, column)
+		}
+	}
+	if len(fullText) > 0 {
+		t.Index = append(t.Index, schema.Index{
+			Name:     schema.SafeIndexName(fullText[0].Name, 64),
+			FullText: true,
+			Columns:  fullText,
+		})
+	}
+
 	for _, index := range stmt.Schema.ParseIndexes() {
 
 		var idx = schema.Index{
@@ -222,7 +241,6 @@ func getCreateQuery(t ddlTable) []string {
 	var queries []string
 	var query = "CREATE TABLE IF NOT EXISTS " + quote(t.Name) + "("
 	var primaryKeys []string
-	var fullTextIndexes []string
 	for idx := range t.Columns {
 		var field = t.Columns[idx]
 		query += "\r\n\t"
@@ -234,43 +252,45 @@ func getCreateQuery(t ddlTable) []string {
 		if idx < len(t.Columns)-1 {
 			query += ","
 		}
-		if t.Columns[idx].FullText {
-			fullTextIndexes = append(fullTextIndexes, quote(field.Name))
-		}
 	}
 	if len(primaryKeys) > 0 {
 		query += ","
 		query += "\r\n\t" + "PRIMARY KEY (" + strings.Join(primaryKeys, ",") + ")"
-	}
-	if len(fullTextIndexes) > 0 {
-		query += ","
-		query += "\r\n\t" + "FULLTEXT (" + strings.Join(fullTextIndexes, ",") + ")"
 	}
 
 	query += "\r\n) DEFAULT CHARSET=" + t.Charset + " COLLATE=" + t.Collate + " ENGINE=" + t.Engine + " COMMENT '0.0.0';"
 	queries = append(queries, query)
 
 	for _, index := range t.Index {
-		query = "CREATE "
-		if index.Unique {
-			query += "UNIQUE "
-		}
-		if index.FullText {
-			query += "FULLTEXT "
-		}
-		var keys = index.Columns.Keys()
-		for idx := range keys {
-			keys[idx] = quote(keys[idx])
-		}
-		query += "INDEX `" + index.Name + "` ON `" + t.Name + "` (" + strings.Join(keys, ",") + ");"
-		queries = append(queries, query)
+		queries = append(queries, createIndexQuery(t.Name, index))
 	}
 	return queries
+}
+
+func createIndexQuery(table string, index schema.Index) string {
+	var query = "CREATE "
+	if index.Unique {
+		query += "UNIQUE "
+	}
+	if index.FullText {
+		query += "FULLTEXT "
+	}
+	var keys = index.Columns.Keys()
+	for idx := range keys {
+		keys[idx] = quote(keys[idx])
+	}
+	return query + "INDEX " + quote(index.Name) + " ON " + quote(table) + " (" + strings.Join(keys, ",") + ");"
 }
 
 func getFieldQuery(field *schema.Column) string {
 	var query = quote(field.Name)
 	query += " " + fieldType(field.Type)
+	if len(field.Charset) > 0 {
+		query += " CHARACTER SET " + field.Charset
+	}
+	if len(field.Collate) > 0 {
+		query += " COLLATE " + field.Collate
+	}
 	if field.AutoIncrement {
 		query += " AUTO_INCREMENT"
 	}
@@ -297,14 +317,6 @@ func getFieldQuery(field *schema.Column) string {
 		query += " COMMENT " + strconv.Quote(field.Comment)
 	}
 
-	if len(field.Charset) > 0 {
-		query += " CHARACTER SET " + field.Charset
-	}
-
-	if len(field.Collate) > 0 {
-		query += " COLLATE " + field.Collate
-	}
-
 	if field.Nullable {
 		query += " NULL"
 	} else {
@@ -325,7 +337,7 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 
 	if strings.ToLower(local.Engine) != strings.ToLower(remote.Engine) {
 		queries = append(queries, fmt.Sprintf("--  table engine does not match. new:%s old:%s", local.Engine, remote.Engine))
-		queries = append(queries, fmt.Sprintf("ALTER TABLE `%s` ENGINE=%s;", quote(local.Name), local.Engine))
+		queries = append(queries, fmt.Sprintf("ALTER TABLE %s ENGINE=%s;", quote(local.Name), local.Engine))
 	}
 
 	for idx := range local.Columns {
@@ -350,7 +362,12 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 				diff = true
 			}
 
-			if fieldType(strings.ToLower(field.Type)) != fieldType(strings.ToLower(r.ColumnType)) {
+			// Signedness is never changed on an existing column: it can break
+			// foreign keys, and older versions created unsigned fields as signed.
+			if isUnsigned(field.Type) != isUnsigned(r.ColumnType) {
+				field.Type = withSign(field.Type, isUnsigned(r.ColumnType))
+			}
+			if normalizeType(field.Type) != normalizeType(r.ColumnType) {
 				queries = append(queries, fmt.Sprintf("-- column %s type does not match. new:%s old:%s", field.Name, fieldType(field.Type), strings.ToLower(r.ColumnType)))
 				diff = true
 			}
@@ -374,6 +391,9 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 					}
 				}
 				if field.Default == "" && getString(r.ColumnDefault) == "0000-00-00 00:00:00" {
+					skip = true
+				}
+				if isNumericType(r.ColumnType) && sameNumber(field.Default, getString(r.ColumnDefault)) {
 					skip = true
 				}
 
@@ -448,22 +468,17 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 	for _, index := range local.Index {
 		var r = remote.Indexes.Find(index.Name)
 		if r == nil {
-			var query = "CREATE "
-			if index.Unique {
-				query += "UNIQUE "
-			}
-			var keys = index.Columns.Keys()
-			for idx := range keys {
-				keys[idx] = quote(keys[idx])
-			}
-			query += "INDEX `" + index.Name + "` ON `" + local.Name + "` (" + strings.Join(keys, ",") + ");"
 			queries = append(queries, "-- append not existing index")
-			queries = append(queries, query)
+			queries = append(queries, createIndexQuery(local.Name, index))
 		} else {
 			var changed = false
 			if r.Unique != index.Unique {
 				changed = true
 				queries = append(queries, fmt.Sprintf("-- index unique flag not match. new:%t old:%t", index.Unique, r.Unique))
+			}
+			if r.FullText != index.FullText {
+				changed = true
+				queries = append(queries, fmt.Sprintf("-- index fulltext flag not match. new:%t old:%t", index.FullText, r.FullText))
 			}
 			if len(r.Columns) != len(index.Columns) {
 				queries = append(queries, fmt.Sprintf("-- index columns does not match. new:%s old:%s", strings.Join(index.Columns.Keys(), ","), strings.Join(r.Columns.Keys(), ",")))
@@ -479,16 +494,7 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 			}
 			if changed {
 				queries = append(queries, "DROP INDEX "+quote(index.Name)+" ON "+quote(local.Name)+";")
-				var query = "CREATE "
-				if index.Unique {
-					query += "UNIQUE "
-				}
-				var keys = index.Columns.Keys()
-				for idx := range keys {
-					keys[idx] = quote(keys[idx])
-				}
-				query += "INDEX `" + index.Name + "` ON `" + local.Name + "` (" + strings.Join(keys, ",") + ");"
-				queries = append(queries, query)
+				queries = append(queries, createIndexQuery(local.Name, index))
 			}
 		}
 
@@ -504,7 +510,10 @@ func getDiff(local ddlTable, remote remoteTable) []string {
 	return queries
 }
 
-func getConstraintsQuery(local ddlTable, constraints []remoteConstraint, is remoteTables) []string {
+// getConstraintsQuery returns the FK statements for local. A `fk:table`
+// shorthand resolves to the primary key of the existing table, or else of the
+// model for that table in locals (the models migrated in this run).
+func getConstraintsQuery(local ddlTable, constraints []remoteConstraint, is remoteTables, locals map[string]ddlTable) []string {
 	var queries []string
 	for idx := range local.Columns {
 		var field = local.Columns[idx]
@@ -515,11 +524,7 @@ func getConstraintsQuery(local ddlTable, constraints []remoteConstraint, is remo
 			var chunks = strings.Split(field.ForeignKey, ".")
 
 			if len(chunks) == 1 {
-				var tb = is.GetTable(chunks[0])
-				if tb != nil && len(tb.PrimaryKey) > 0 {
-					referencedTable = tb.Table
-					referencedCol = tb.PrimaryKey[0].Name
-				}
+				referencedTable, referencedCol = primaryKeyOf(chunks[0], is, locals)
 			} else if len(chunks) == 2 {
 				referencedTable = chunks[0]
 				referencedCol = chunks[1]
@@ -614,9 +619,10 @@ func generateMigration(db *gorm.DB, database string, stmts []*gorm.Statement, mo
 		}
 		if _, ok := indexMap[item.Table+item.Name]; !ok {
 			indexMap[item.Table+item.Name] = remoteIndex{
-				Name:   item.Name,
-				Table:  item.Table,
-				Unique: !item.NonUnique,
+				Name:     item.Name,
+				Table:    item.Table,
+				Unique:   !item.NonUnique,
+				FullText: strings.EqualFold(item.IndexType, "FULLTEXT"),
 			}
 		}
 		var m = indexMap[item.Table+item.Name]
@@ -643,19 +649,31 @@ func generateMigration(db *gorm.DB, database string, stmts []*gorm.Statement, mo
 		result.TableExists[t.Table] = true
 	}
 
-	// Generate DDL for each model
+	// Build every local table first so foreign keys can refer to models that
+	// are created in this same run.
+	var locals = map[string]ddlTable{}
+	var localNames = make([]string, len(stmts))
 	for idx, stmt := range stmts {
 		if stmt.Schema == nil {
 			continue
 		}
-
 		if obj, ok := stmt.Model.(interface{ TableName() string }); ok {
 			if strings.HasPrefix(obj.TableName(), "information_schema.") {
 				continue
 			}
 		}
-
 		local := fromStatementToTable(stmt)
+		localNames[idx] = local.Name
+		locals[local.Name] = local
+	}
+	alignForeignKeySign(locals, is)
+
+	// Generate DDL for each model
+	for idx, stmt := range stmts {
+		if localNames[idx] == "" {
+			continue
+		}
+		local := locals[localNames[idx]]
 		tbl := is.GetTable(stmt.Schema.Table)
 
 		var q []string
@@ -667,7 +685,7 @@ func generateMigration(db *gorm.DB, database string, stmts []*gorm.Statement, mo
 			q = getCreateQuery(local)
 		}
 
-		result.Tail = append(result.Tail, getConstraintsQuery(local, constraints, is)...)
+		result.Tail = append(result.Tail, getConstraintsQuery(local, constraints, is, locals)...)
 		if len(q) > 0 {
 			result.Queries = append(result.Queries, "\r\n\r\n-- Migrate Model: "+stmt.Schema.ModelType.PkgPath()+"."+stmt.Schema.ModelType.Name()+"("+stmt.Schema.Table+")")
 			result.Queries = append(result.Queries, q...)
@@ -734,4 +752,144 @@ func findIndexCaseInsensitive(indexes schema.Indexes, name string) *schema.Index
 		}
 	}
 	return nil
+}
+
+// typeStopWords start the column attributes in a GORM data type string, e.g.
+// "bigint unsigned AUTO_INCREMENT" or "datetime(3) NULL".
+var typeStopWords = []string{
+	"auto_increment", "auto_random", "not", "null", "default", "primary", "unique",
+	"comment", "on", "check", "references", "generated", "character", "charset", "collate",
+}
+
+// cleanDataType returns the column type of a GORM data type string. It keeps
+// multi-word types such as "int unsigned" and drops trailing attributes.
+// Spaces inside parentheses are removed: "decimal(10, 2)" -> "decimal(10,2)".
+func cleanDataType(datatype string) string {
+	var b strings.Builder
+	var depth int
+	for _, c := range strings.TrimSpace(datatype) {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if c == ' ' && depth > 0 {
+			continue
+		}
+		b.WriteRune(c)
+	}
+	var words = strings.Fields(b.String())
+	for i := 1; i < len(words); i++ {
+		if slices.Contains(typeStopWords, strings.ToLower(words[i])) {
+			words = words[:i]
+			break
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+var intDisplayWidth = regexp.MustCompile(`\b(tinyint|smallint|mediumint|int|integer|bigint)\(\d+\)`)
+
+// normalizeType makes a model type and a server-reported COLUMN_TYPE comparable.
+// MySQL 8 drops integer display widths (bigint), MariaDB keeps them (bigint(20));
+// tinyint(1) keeps its width because it means boolean.
+func normalizeType(t string) string {
+	t = fieldType(strings.ToLower(cleanDataType(t)))
+	return intDisplayWidth.ReplaceAllStringFunc(t, func(m string) string {
+		if m == "tinyint(1)" {
+			return m
+		}
+		return m[:strings.IndexByte(m, '(')]
+	})
+}
+
+func isUnsigned(t string) bool {
+	return slices.Contains(strings.Fields(strings.ToLower(t)), "unsigned")
+}
+
+// withSign returns t with the unsigned attribute added or removed.
+func withSign(t string, unsigned bool) string {
+	var words []string
+	for _, w := range strings.Fields(t) {
+		if !strings.EqualFold(w, "unsigned") {
+			words = append(words, w)
+		}
+	}
+	if unsigned && len(words) > 0 {
+		words = append([]string{words[0], "unsigned"}, words[1:]...)
+	}
+	return strings.Join(words, " ")
+}
+
+var integerTypes = []string{"tinyint", "smallint", "mediumint", "int", "integer", "bigint"}
+
+// baseType returns the type name without size or attributes: "decimal(10,2)" -> "decimal".
+func baseType(t string) string {
+	var base = normalizeType(t)
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	return base
+}
+
+func isIntegerType(t string) bool {
+	return slices.Contains(integerTypes, baseType(t))
+}
+
+func isNumericType(t string) bool {
+	return isIntegerType(t) || slices.Contains([]string{"decimal", "float", "double", "real"}, baseType(t))
+}
+
+// sameNumber reports whether a and b are the same number, e.g. "0" and "0.00".
+func sameNumber(a, b string) bool {
+	x, ok1 := new(big.Rat).SetString(a)
+	y, ok2 := new(big.Rat).SetString(b)
+	return ok1 && ok2 && x.Cmp(y) == 0
+}
+
+// primaryKeyOf returns the first primary key column of table, looked up among
+// the existing tables first and then among the local models.
+func primaryKeyOf(table string, is remoteTables, locals map[string]ddlTable) (string, string) {
+	if tb := is.GetTable(table); tb != nil && len(tb.PrimaryKey) > 0 {
+		return tb.Table, tb.PrimaryKey[0].Name
+	}
+	if tb, ok := locals[table]; ok && len(tb.PrimaryKey) > 0 {
+		return tb.Name, tb.PrimaryKey[0].Name
+	}
+	return "", ""
+}
+
+// alignForeignKeySign gives each integer FK column the signedness of the column
+// it references; MySQL rejects a foreign key between signed and unsigned
+// columns (error 3780). The referenced column may be an existing signed column
+// that an older version created for a uint field.
+func alignForeignKeySign(locals map[string]ddlTable, is remoteTables) {
+	for _, t := range locals {
+		for i := range t.Columns {
+			var column = &t.Columns[i]
+			if column.ForeignKey == "" || !isIntegerType(column.Type) {
+				continue
+			}
+			var table, col string
+			if chunks := strings.Split(column.ForeignKey, "."); len(chunks) == 1 {
+				table, col = primaryKeyOf(chunks[0], is, locals)
+			} else if len(chunks) == 2 {
+				table, col = chunks[0], chunks[1]
+			}
+			var target string
+			if tb := is.GetTable(table); tb != nil {
+				if c := tb.Columns.GetColumn(col); c != nil {
+					target = c.ColumnType
+				}
+			} else if tb, ok := locals[table]; ok {
+				if c := tb.Columns.Find(col); c != nil {
+					target = c.Type
+				}
+			}
+			if target != "" && isIntegerType(target) {
+				column.Type = withSign(column.Type, isUnsigned(target))
+			}
+		}
+	}
 }

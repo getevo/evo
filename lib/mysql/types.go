@@ -89,13 +89,15 @@ type remoteIndexStat struct {
 	NonUnique  bool   `gorm:"column:NON_UNIQUE"`
 	Name       string `gorm:"column:INDEX_NAME"`
 	ColumnName string `gorm:"column:COLUMN_NAME"`
+	IndexType  string `gorm:"column:INDEX_TYPE"`
 }
 
 type remoteIndex struct {
-	Name    string
-	Table   string
-	Unique  bool
-	Columns remoteColumns
+	Name     string
+	Table    string
+	Unique   bool
+	FullText bool
+	Columns  remoteColumns
 }
 
 type remoteIndexes []remoteIndex
