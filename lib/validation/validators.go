@@ -9,6 +9,7 @@ import (
 	"github.com/getevo/evo/v2/lib/is"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
+	"math"
 	"net"
 	"net/url"
 	"reflect"
@@ -133,13 +134,40 @@ var Validators = map[*regexp.Regexp]func(match []string, value *generic.Value) e
 	regexp.MustCompile(`(?i)^iban$`):                             ibanValidator,
 }
 
+// Constant patterns compiled once at package init.
+var (
+	slugRegex       = regexp.MustCompile(`^[a-z0-9_-]{1,200}$`)
+	macRegex        = regexp.MustCompile(`(?i)^([0-9A-F]{2}:){5}[0-9A-F]{2}$`)
+	e164Regex       = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
+	btcAddressRegex = regexp.MustCompile(`^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,39}$`)
+	ethAddressRegex = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	hexRegex        = regexp.MustCompile(`^[0-9a-fA-F]+$`)
+	uuidRegex       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	latinRegex      = regexp.MustCompile(`^\p{L}*$`)
+	textRegex       = regexp.MustCompile(`(?m)</?(\w).*\\?>`)
+	digitRegex      = regexp.MustCompile(`^[0-9]+$`)
+	domainRegex     = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`)
+	nameRegex       = regexp.MustCompile(`^[\p{L} .'\-]+$`)
+	ibanRegex       = regexp.MustCompile(`^[A-Z]{2}\d{2}[A-Z0-9]{1,30}$`)
+	alphaRegex      = regexp.MustCompile(`^\d*\.?\d+$`)
+	intRegexes      = map[string]*regexp.Regexp{
+		"":  regexp.MustCompile(`^[+-]?[0-9]+$`),
+		"+": regexp.MustCompile(`^\+?[0-9]+$`),
+		"-": regexp.MustCompile(`^-[0-9]+$`),
+	}
+	floatRegexes = map[string]*regexp.Regexp{
+		"":  regexp.MustCompile(`^[+-]?([0-9]*[.])?[0-9]+$`),
+		"+": regexp.MustCompile(`^\+?([0-9]*[.])?[0-9]+$`),
+		"-": regexp.MustCompile(`^-([0-9]*[.])?[0-9]+$`),
+	}
+)
+
 func slugValidator(match []string, value *generic.Value) error {
 	var v = value.String()
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	var re = regexp.MustCompile(`(?m)^[a-z0-9_-]{1,200}$`)
-	if !re.MatchString(v) {
+	if !slugRegex.MatchString(v) {
 		return fmt.Errorf("slug can contain only lowercase letters, numbers, hyphens, underscores, and must be between 1 and 200 characters long")
 	}
 	return nil
@@ -150,7 +178,6 @@ func macValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	macRegex := regexp.MustCompile(`(?i)^([0-9A-F]{2}:){5}[0-9A-F]{2}$`)
 	if !macRegex.MatchString(v) {
 		return fmt.Errorf("value must be valid MAC address")
 	}
@@ -174,12 +201,9 @@ func ip6Validator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	ip := net.ParseIP(v)
-	if ip == nil {
-		return fmt.Errorf("value must be valid IPv6 address")
-	}
-	// net.IP is either 4 or 16 bytes. 16 bytes means it's IPv6.
-	if ip.To16() == nil && ip.To4() != nil {
+	// net.ParseIP returns 16 bytes for IPv4 too, so the textual form decides:
+	// IPv6 always contains ':' and IPv4 never does.
+	if net.ParseIP(v) == nil || !strings.Contains(v, ":") {
 		return fmt.Errorf("value must be valid IPv6 address")
 	}
 	return nil
@@ -190,12 +214,8 @@ func ip4Validator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	ip := net.ParseIP(v)
-	if ip == nil {
-		return fmt.Errorf("value must be valid IPv4 address")
-	}
-	// net.IP is either 4 or 16 bytes. 16 bytes means it's IPv6.
-	if ip.To16() != nil && ip.To4() == nil {
+	// Reject IPv6 forms, including IPv4-mapped ones like ::ffff:1.2.3.4.
+	if net.ParseIP(v) == nil || strings.Contains(v, ":") {
 		return fmt.Errorf("value must be valid IPv4 address")
 	}
 	return nil
@@ -217,7 +237,7 @@ func noHTMLValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if is.NoHTMLTags(v) {
+	if !is.NoHTMLTags(v) {
 		return fmt.Errorf("value must not contain any html tags")
 	}
 	return nil
@@ -228,7 +248,7 @@ func safeHTMLValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if is.SafeHTML(v) {
+	if !is.SafeHTML(v) {
 		return fmt.Errorf("value must not contain any possible XSS tokens")
 	}
 	return nil
@@ -239,7 +259,6 @@ func e164Validator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	var e164Regex = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
 	if !e164Regex.MatchString(v) {
 		return fmt.Errorf("value must be a valid E164 phone number")
 	}
@@ -300,10 +319,85 @@ func cronValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.Cron(v) {
+	if !isCron(v) {
 		return fmt.Errorf("value must be a valid CRON format")
 	}
 	return nil
+}
+
+type cronField struct {
+	min, max int
+	names    map[string]int
+}
+
+var cronMacros = map[string]bool{
+	"@yearly": true, "@annually": true, "@monthly": true, "@weekly": true,
+	"@daily": true, "@midnight": true, "@hourly": true,
+}
+
+var cronFields = []cronField{
+	{0, 59, nil}, // minute
+	{0, 23, nil}, // hour
+	{1, 31, nil}, // day of month
+	{1, 12, map[string]int{"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+		"JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}}, // month
+	{0, 7, map[string]int{"SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6}}, // day of week (0 and 7 = Sunday)
+}
+
+// isCron validates a standard 5-field cron expression: each field is a comma
+// list of "*", N or N-M, optionally followed by /STEP; month and weekday names
+// are accepted. The common @-descriptors (@daily, ...) are accepted too.
+func isCron(s string) bool {
+	s = strings.TrimSpace(s)
+	if cronMacros[strings.ToLower(s)] {
+		return true
+	}
+	parts := strings.Fields(s)
+	if len(parts) != len(cronFields) {
+		return false
+	}
+	for i, part := range parts {
+		for _, item := range strings.Split(part, ",") {
+			if !cronItem(item, cronFields[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func cronItem(item string, f cronField) bool {
+	rng, step, hasStep := strings.Cut(item, "/")
+	if hasStep {
+		n, err := strconv.Atoi(step)
+		if err != nil || n < 1 {
+			return false
+		}
+	}
+	if rng == "*" {
+		return true
+	}
+	lo, hi, isRange := strings.Cut(rng, "-")
+	a, ok := cronValue(lo, f)
+	if !ok {
+		return false
+	}
+	if !isRange {
+		return true
+	}
+	b, ok := cronValue(hi, f)
+	return ok && a <= b
+}
+
+func cronValue(s string, f cronField) (int, bool) {
+	if n, ok := f.names[strings.ToUpper(s)]; ok {
+		return n, true
+	}
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= f.min && n <= f.max
 }
 
 func _BTCAddressValidator(match []string, value *generic.Value) error {
@@ -311,8 +405,7 @@ func _BTCAddressValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	var re = regexp.MustCompile(`^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,39}$`)
-	if !re.MatchString(v) {
+	if !btcAddressRegex.MatchString(v) {
 		return fmt.Errorf("value must be a valid Bitcoin address")
 	}
 	return nil
@@ -323,8 +416,7 @@ func _ETHAddressValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	var re = regexp.MustCompile(`^(0x)[a-zA-Z0-9]{40}$`)
-	if !re.MatchString(v) {
+	if !ethAddressRegex.MatchString(v) {
 		return fmt.Errorf("value must be a valid ETH address")
 	}
 	return nil
@@ -357,7 +449,8 @@ func _HEXValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.Hexadecimal(v) {
+	// is.Hexadecimal uses ParseInt, which overflows on long strings and accepts a sign.
+	if !hexRegex.MatchString(v) {
 		return fmt.Errorf("value must be a valid HEX string")
 	}
 	return nil
@@ -379,10 +472,52 @@ func _RGBColorValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.RGBColor(v) {
+	parts, ok := colorArgs(v, "rgb", 3)
+	if !ok || !rgbChannels(parts) {
 		return fmt.Errorf("value must be RGB color")
 	}
 	return nil
+}
+
+// colorArgs splits "fn(a, b, c)" into its n trimmed arguments.
+func colorArgs(s, fn string, n int) ([]string, bool) {
+	if !strings.HasPrefix(s, fn+"(") || !strings.HasSuffix(s, ")") {
+		return nil, false
+	}
+	parts := strings.Split(s[len(fn)+1:len(s)-1], ",")
+	if len(parts) != n {
+		return nil, false
+	}
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, true
+}
+
+// rgbChannels checks that each part is an integer 0-255 without leading zeros.
+func rgbChannels(parts []string) bool {
+	for _, p := range parts {
+		if p == "" || strings.Trim(p, "0123456789") != "" || (len(p) > 1 && p[0] == '0') {
+			return false
+		}
+		if i, err := strconv.Atoi(p); err != nil || i > 255 {
+			return false
+		}
+	}
+	return true
+}
+
+// rgbAlpha checks an alpha value: a number 0-1 or a percentage 0%-100%.
+func rgbAlpha(p string) bool {
+	limit := 1.0
+	if strings.HasSuffix(p, "%") {
+		p, limit = p[:len(p)-1], 100
+	}
+	if !alphaRegex.MatchString(p) {
+		return false
+	}
+	f, err := strconv.ParseFloat(p, 64)
+	return err == nil && f <= limit
 }
 
 func _RGBAColorValidator(match []string, value *generic.Value) error {
@@ -390,7 +525,8 @@ func _RGBAColorValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.RGBAColor(v) {
+	parts, ok := colorArgs(v, "rgba", 4)
+	if !ok || !rgbChannels(parts[:3]) || !rgbAlpha(parts[3]) {
 		return fmt.Errorf("value must be RGBA color")
 	}
 	return nil
@@ -423,7 +559,8 @@ func uuidValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.UUID(v) {
+	// is.UUID only accepts lowercase hex; UUIDs are case-insensitive (RFC 9562).
+	if !uuidRegex.MatchString(v) {
 		return fmt.Errorf("value must be valid uuid")
 	}
 	return nil
@@ -467,7 +604,7 @@ func isbnValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !is.ISBN10(v) {
+	if !is.ISBN10(v) && !is.ISBN13(v) {
 		return fmt.Errorf("value must be ISBN-10 format")
 	}
 	return nil
@@ -502,7 +639,7 @@ func latitudeValidator(match []string, value *generic.Value) error {
 		return nil
 	}
 	lat, err := strconv.ParseFloat(v, 64)
-	if err != nil || lat < -90 || lat > 90 {
+	if err != nil || math.IsNaN(lat) || lat < -90 || lat > 90 {
 		return fmt.Errorf("value must be valid latitude (-90 to 90)")
 	}
 	return nil
@@ -514,15 +651,14 @@ func longitudeValidator(match []string, value *generic.Value) error {
 		return nil
 	}
 	lng, err := strconv.ParseFloat(v, 64)
-	if err != nil || lng < -180 || lng > 180 {
+	if err != nil || math.IsNaN(lng) || lng < -180 || lng > 180 {
 		return fmt.Errorf("value must be valid longitude (-180 to 180)")
 	}
 	return nil
 }
 
 func latinValidator(match []string, value *generic.Value) error {
-	var v = regexp.MustCompile(`^\p{L}*$`)
-	matchString := v.MatchString(value.String())
+	matchString := latinRegex.MatchString(value.String())
 	if !matchString {
 		return fmt.Errorf("is not latin")
 	}
@@ -556,7 +692,7 @@ func enumValidator(match []string, value *generic.Value, stmt *gorm.Statement, f
 
 func afterValidator(match []string, value *generic.Value, stmt *gorm.Statement, field *schema.Field) error {
 	var t = value.String()
-	if t == "" || strings.HasPrefix("0000-00-00", t) {
+	if t == "" || strings.HasPrefix(t, "0000-00-00") {
 		return nil
 	}
 	var srcVal, err = value.Time()
@@ -584,7 +720,7 @@ func afterValidator(match []string, value *generic.Value, stmt *gorm.Statement, 
 
 func beforeValidator(match []string, value *generic.Value, stmt *gorm.Statement, field *schema.Field) error {
 	var t = value.String()
-	if t == "" || strings.HasPrefix("0000-00-00", t) {
+	if t == "" || strings.HasPrefix(t, "0000-00-00") {
 		return nil
 	}
 	var srcVal, err = value.Time()
@@ -653,8 +789,7 @@ func textValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	var re = regexp.MustCompile(`(?m)</?(\w).*\\?>`)
-	if re.MatchString(v) {
+	if textRegex.MatchString(v) {
 		return fmt.Errorf("the text cannot contains html fields")
 	}
 	return nil
@@ -666,8 +801,7 @@ func digitValidator(match []string, value *generic.Value) error {
 		return nil
 	}
 
-	var r = regexp.MustCompile("^[0-9]+$")
-	if !r.MatchString(v) {
+	if !digitRegex.MatchString(v) {
 		return fmt.Errorf("invalid digit value")
 	}
 
@@ -691,8 +825,7 @@ func domainValidator(match []string, value *generic.Value) error {
 	if v == "" {
 		return nil
 	}
-	var regex = regexp.MustCompile(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]`)
-	if !regex.MatchString(v) {
+	if !domainRegex.MatchString(v) {
 		return fmt.Errorf("invalid domain")
 	}
 	return nil
@@ -754,36 +887,22 @@ func passwordValidator(match []string, value *generic.Value) error {
 }
 
 func floatValidator(match []string, value *generic.Value) error {
-	var prefix = "[+-]?"
-	switch match[1] {
-	case "-":
-		prefix = "-"
-	case "+":
-		prefix = "+?"
-	}
 	var v = value.String()
 	if v == "" {
 		return nil
 	}
-	if !regexp.MustCompile("^" + prefix + "([0-9]*[.])?[0-9]+$").MatchString(v) {
+	if !floatRegexes[match[1]].MatchString(v) {
 		return fmt.Errorf("invalid integer")
 	}
 	return nil
 }
 
 func intValidator(match []string, value *generic.Value) error {
-	var prefix = "[+-]?"
-	switch match[1] {
-	case "-":
-		prefix = "-"
-	case "+":
-		prefix = "+?"
-	}
 	var v = value.String()
 	if v == "" {
 		return nil
 	}
-	if !regexp.MustCompile("^" + prefix + "[0-9]+$").MatchString(v) {
+	if !intRegexes[match[1]].MatchString(v) {
 		return fmt.Errorf("invalid integer")
 	}
 	return nil
@@ -794,7 +913,11 @@ func numericalValidator(match []string, value *generic.Value) error {
 	if s == "" || s == "<nil>" {
 		return nil
 	}
-	var v = value.Float64()
+	// value.Float64() silently returns 0 for non-numeric input, so parse explicitly.
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) {
+		return fmt.Errorf("is not a number")
+	}
 	limit, _ := strconv.ParseFloat(match[2], 64)
 
 	switch match[1] {
@@ -832,8 +955,7 @@ func lenValidator(match []string, value *generic.Value) error {
 		return nil
 	}
 	var size = utf8.RuneCountInString(v)
-	t, _ := strconv.ParseInt(match[2], 10, 6)
-	length := int(t)
+	length, _ := strconv.Atoi(match[2])
 	switch match[1] {
 	case "<":
 		if size >= length {
@@ -853,11 +975,11 @@ func lenValidator(match []string, value *generic.Value) error {
 		}
 	case "==", "=":
 		if size != length {
-			return fmt.Errorf("is not equal to %d", size)
+			return fmt.Errorf("is not equal to %d", length)
 		}
 	case "!=", "<>":
 		if size == length {
-			return fmt.Errorf("is  equal to %d", size)
+			return fmt.Errorf("is  equal to %d", length)
 		}
 	}
 	return nil
@@ -865,7 +987,7 @@ func lenValidator(match []string, value *generic.Value) error {
 
 func nameValidator(match []string, value *generic.Value) error {
 	var v = value.String()
-	if !regexp.MustCompile(`^[\p{L} .'\-]+$`).MatchString(v) {
+	if !nameRegex.MatchString(v) {
 		return fmt.Errorf("is not valid name")
 	}
 
@@ -898,7 +1020,10 @@ func alphaNumericValidator(match []string, value *generic.Value) error {
 	return nil
 }
 
-var emailRegex = regexp.MustCompile(`(?i)^[a-z0-9_\-.]{2,}(\+\d+)?@([a-z0-9_-]{2,}\.)+[a-z0-9]{2,}$`)
+// emailRegex: WHATWG (HTML5) local part, plus a dotted hostname with a final
+// label of 2+ chars. net/mail is not used because it also accepts display
+// names, comments, quoted local parts and dotless domains.
+var emailRegex = regexp.MustCompile(`(?i)^[a-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`)
 
 func emailValidator(match []string, value *generic.Value) error {
 	var v = value.String()
@@ -935,7 +1060,7 @@ func regexValidator(match []string, value *generic.Value) error {
 
 func dateValidator(match []string, value *generic.Value) error {
 	var t = value.String()
-	if t == "" || strings.HasPrefix("0000-00-00", t) {
+	if t == "" || strings.HasPrefix(t, "0000-00-00") {
 		return nil
 	}
 	_, err := value.Time()
@@ -1077,8 +1202,18 @@ func uniqueItemsValidator(match []string, value *generic.Value) error {
 		return nil
 	}
 	seen := make(map[interface{}]bool)
+	var nonComparable []interface{} // items that cannot be map keys (slices, maps, ...)
 	for i := 0; i < val.Len(); i++ {
 		item := val.Index(i).Interface()
+		if iv := reflect.ValueOf(item); iv.IsValid() && !iv.Comparable() {
+			for _, other := range nonComparable {
+				if reflect.DeepEqual(item, other) {
+					return fmt.Errorf("all items must be unique")
+				}
+			}
+			nonComparable = append(nonComparable, item)
+			continue
+		}
 		if seen[item] {
 			return fmt.Errorf("all items must be unique")
 		}
@@ -1091,7 +1226,7 @@ func uniqueItemsValidator(match []string, value *generic.Value) error {
 
 func beforeNowValidator(match []string, value *generic.Value) error {
 	var t = value.String()
-	if t == "" || strings.HasPrefix("0000-00-00", t) {
+	if t == "" || strings.HasPrefix(t, "0000-00-00") {
 		return nil
 	}
 	dateVal, err := value.Time()
@@ -1106,7 +1241,7 @@ func beforeNowValidator(match []string, value *generic.Value) error {
 
 func afterNowValidator(match []string, value *generic.Value) error {
 	var t = value.String()
-	if t == "" || strings.HasPrefix("0000-00-00", t) {
+	if t == "" || strings.HasPrefix(t, "0000-00-00") {
 		return nil
 	}
 	dateVal, err := value.Time()
@@ -1140,8 +1275,7 @@ func ibanValidator(match []string, value *generic.Value) error {
 	}
 	// Basic IBAN validation (2 letter country code + 2 check digits + up to 30 alphanumeric)
 	// IBAN must be uppercase
-	re := regexp.MustCompile(`^[A-Z]{2}\d{2}[A-Z0-9]{1,30}$`)
-	if !re.MatchString(v) {
+	if !ibanRegex.MatchString(v) {
 		return fmt.Errorf("value must be a valid IBAN")
 	}
 	return nil

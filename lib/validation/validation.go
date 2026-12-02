@@ -144,8 +144,26 @@ func validateField(g *generic.Value, field *schema.Field) error {
 	return validateFieldWithContext(context.Background(), g, field, nil)
 }
 
+// fieldValue reads a field via its schema index path. Unlike generic.Value.Prop,
+// it handles fields promoted from embedded (anonymous) structs, including nil
+// embedded pointers, without panicking.
+func fieldValue(ctx context.Context, g *generic.Value, field *schema.Field) generic.Value {
+	ref := reflect.ValueOf(g.Input)
+	for ref.Kind() == reflect.Ptr {
+		if ref.IsNil() {
+			return generic.Parse(nil)
+		}
+		ref = ref.Elem()
+	}
+	if ref.Kind() != reflect.Struct {
+		return g.Prop(field.Name)
+	}
+	v, _ := field.ValueOf(ctx, ref)
+	return generic.Parse(v)
+}
+
 func validateFieldWithContext(ctx context.Context, g *generic.Value, field *schema.Field, stmt *gorm.Statement) error {
-	var value = g.Prop(field.Name)
+	var value = fieldValue(ctx, g, field)
 	validators := parseValidators(field.Tag.Get("validation"))
 	for _, validator := range validators {
 		var found = false
@@ -244,7 +262,7 @@ func validateFieldWithContext(ctx context.Context, g *generic.Value, field *sche
 
 // validateFieldWithoutDB validates a field without database validators
 func validateFieldWithoutDB(g *generic.Value, field *schema.Field) error {
-	var value = g.Prop(field.Name)
+	var value = fieldValue(context.Background(), g, field)
 	validators := parseValidators(field.Tag.Get("validation"))
 	for _, validator := range validators {
 		var found = false
