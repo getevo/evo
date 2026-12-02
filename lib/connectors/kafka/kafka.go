@@ -273,7 +273,7 @@ func (Kafka) Register() error {
 			Description: "Cause non blocking but untraceable writes",
 			Type:        "select",
 			Params:      "[true,false]",
-			Value:       "true",
+			Value:       "false",
 			ReadOnly:    false,
 			Visible:     true,
 		},

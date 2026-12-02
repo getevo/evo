@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"reflect"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/getevo/evo/v2/lib/generic"
 	"github.com/getevo/evo/v2/lib/memo"
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/etag"
 	frecover "github.com/gofiber/fiber/v3/middleware/recover"
 )
 
@@ -43,17 +43,9 @@ func Setup(params ...any) error {
 		return fmt.Errorf("failed to initialize settings: %w", err)
 	}
 
+	// Register fills every key the HTTP section leaves out with its default.
 	settings.Register("HTTP", &http)
-	if exists, section := settings.Has("HTTP"); exists {
-		section.Cast(&http)
-		// A missing recover key must keep recovery on, not turn it off.
-		if ok, _ := settings.Has("HTTP.Recover"); !ok {
-			http.Recover = true
-		}
-	} else {
-		// No HTTP section (e.g. no config.yml): use the struct default tags.
-		generic.Parse(defaultTags(http)).Cast(&http)
-	}
+	settings.Get("HTTP").Cast(&http)
 
 	loadMCPConfig()
 
@@ -61,6 +53,15 @@ func Setup(params ...any) error {
 
 	if err != nil {
 		log.Fatal("Unable to retrieve HTTP server configurations: ", err)
+	}
+	// Fiber v3 keeps one suffix per encoding; the setting is the gzip one.
+	fiberConfig.CompressedFileSuffixes = map[string]string{
+		"gzip": ".fiber.gz",
+		"br":   ".fiber.br",
+		"zstd": ".fiber.zst",
+	}
+	if http.CompressedFileSuffix != "" {
+		fiberConfig.CompressedFileSuffixes["gzip"] = http.CompressedFileSuffix
 	}
 
 	// Extract driver from params
@@ -79,6 +80,9 @@ func Setup(params ...any) error {
 	// Recovery goes first so it wraps every other middleware and handler.
 	if http.Recover {
 		app.Use(recoverMiddleware())
+	}
+	if http.ETag {
+		app.Use(etag.New())
 	}
 	if settings.Get("Database.Enabled").Bool() {
 		if dbo.GetDriver() == nil {
@@ -116,8 +120,8 @@ func Setup(params ...any) error {
 func Run() error {
 	Application.Run()
 
-	//do database migrations
-	if args.Exists("--migration-do") {
+	//do database migrations (once: prefork children run main again)
+	if args.Exists("--migration-do") && !fiber.IsChild() {
 
 		err := dbo.DoMigration()
 
@@ -161,11 +165,14 @@ func Run() error {
 		})
 	}
 
-	printStartupBanner()
+	// With prefork every child runs this code too; only the master prints.
+	if !fiber.IsChild() {
+		printStartupBanner()
+	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- app.Listen(http.Host+":"+http.Port, fiber.ListenConfig{DisableStartupMessage: true})
+		serverErr <- app.Listen(http.Host+":"+http.Port, listenConfig())
 	}()
 
 	quit := make(chan os.Signal, 1)
@@ -216,16 +223,14 @@ func recoverMiddleware() fiber.Handler {
 	})
 }
 
-// defaultTags returns field name -> `default` tag value for the struct v.
-func defaultTags(v any) map[string]any {
-	out := map[string]any{}
-	t := reflect.TypeOf(v)
-	for i := 0; i < t.NumField(); i++ {
-		if def, ok := t.Field(i).Tag.Lookup("default"); ok {
-			out[t.Field(i).Name] = def
-		}
+// listenConfig holds the HTTP settings fiber v3 reads in Listen, not in New.
+func listenConfig() fiber.ListenConfig {
+	return fiber.ListenConfig{
+		DisableStartupMessage: true,
+		EnablePrefork:         http.Prefork,
+		ListenerNetwork:       http.Network,
+		EnablePrintRoutes:     http.EnablePrintRoutes,
 	}
-	return out
 }
 
 // GetFiber return fiber instance
@@ -291,7 +296,7 @@ func printStartupBanner() {
 	startup := time.Since(setupStartTime).Round(time.Millisecond).String()
 
 	prefork := "Disabled"
-	if http.Prefork {
+	if listenConfig().EnablePrefork {
 		prefork = "Enabled"
 	}
 

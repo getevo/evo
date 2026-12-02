@@ -45,8 +45,9 @@ type MCPConfig struct {
 	AllowedOrigins string `description:"Comma separated allowed Origin values, * for any" default:"" json:"allowed_origins" yaml:"allowed_origins"`
 }
 
-// mcpConfig holds the effective configuration. Defaults are set here because
-// the `default` struct tag is documentation only — nothing reads it back.
+// mcpConfig holds the effective configuration. settings.Register fills the
+// same defaults from the `default` struct tags; they are repeated here so the
+// values hold before Setup runs.
 var mcpConfig = MCPConfig{
 	Path:    "/mcp",
 	Name:    "evo",

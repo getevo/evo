@@ -106,23 +106,14 @@ Database:
 | `Params` | Extra DSN options, added as you wrote them. |
 | `Debug` | GORM log level: `4` = every query, `3` = warnings, `2` = errors, anything else = silent. |
 | `SlowQueryThreshold` | Queries slower than this (for example `500ms`) are logged. |
-| `MaxOpenConns` | Read, but not used yet. See below. |
-| `MaxIdleConns` | Read, but not used yet. |
-| `ConnMaxLifTime` | Read, but not used yet. |
+| `MaxOpenConns` | Most open connections in the pool. Also `max-open-connections`. |
+| `MaxIdleConns` | Most idle connections kept in the pool. Also `max-idle-connections`. |
+| `ConnMaxLifTime` | Close a connection after this long, for example `1h`. Also `connection-max-lifetime`. |
+| `Cache` | Read, but not used. It has no effect. |
 
-Right now EVO doesn't apply the three pool settings to the connection. Set the pool yourself after `evo.Setup()`:
+A key you leave out stays empty, as before. So a section without `Debug` logs nothing, and SQLite without a `Server` stays in memory.
 
-```go
-sqlDB, err := db.DB()
-if err != nil {
-    panic(err)
-}
-sqlDB.SetMaxOpenConns(100)
-sqlDB.SetMaxIdleConns(10)
-sqlDB.SetConnMaxLifetime(time.Hour)
-```
-
-Don't do this for an in-memory SQLite database. It must stay at one connection.
+EVO applies the three pool settings right after it opens the connection, but only the ones you set. A missing key, `0` or less leaves Go's own default (no limit on open connections, 2 idle, no lifetime). An in-memory SQLite database is skipped: it must stay at one connection, and a max lifetime would drop its data.
 
 ## Getting the connection
 

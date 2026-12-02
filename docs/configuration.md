@@ -54,28 +54,28 @@ The default file is `./config.yml`. Use `-c` to load another one:
 
 ## The HTTP section
 
-These are the HTTP defaults EVO uses when there's no `HTTP` section at all:
+These are the HTTP defaults. EVO uses them for every key your `HTTP` section leaves out, or for all of them when there's no `HTTP` section:
 
 | Key | Default | What it does |
 |---|---|---|
 | `Host` | `0.0.0.0` | Address to listen on |
 | `Port` | `8080` | Port to listen on |
-| `Network` | `tcp4` | Not applied yet (see note below) |
-| `Prefork` | `false` | Not applied yet (see note below) |
-| `ServerHeader` | `EVO NG` | Value of the `Server` response header |
+| `Network` | `tcp4` | `tcp4` (IPv4), `tcp6` (IPv6) or `tcp` (both) |
+| `Prefork` | `false` | Run one process per CPU on the same port. Use `tcp4` or `tcp6` with it |
+| `ServerHeader` | empty | Value of the `Server` response header. Empty sends no header |
 | `StrictRouting` | `false` | Treat `/foo` and `/foo/` as different routes |
 | `CaseSensitive` | `false` | Treat `/Foo` and `/foo` as different routes |
 | `Immutable` | `false` | Keep request values valid after the handler returns |
 | `UnescapePath` | `false` | Decode `%xx` in the path before routing |
-| `ETag` | `false` | Not applied yet (see note below) |
-| `BodyLimit` | `128kb` | Largest request body the server accepts |
-| `Concurrency` | `1024` | Most connections at the same time |
-| `ReadTimeout` | `1s` | Time to read the full request |
-| `WriteTimeout` | `5s` | Time to write the response |
+| `ETag` | `false` | Add an `ETag` header to responses |
+| `BodyLimit` | `4194304` (4 MB) | Largest request body the server accepts |
+| `Concurrency` | `262144` | Most connections at the same time |
+| `ReadTimeout` | `0` | Time to read the full request. `0` means no limit |
+| `WriteTimeout` | `0` | Time to write the response. `0` means no limit |
 | `IdleTimeout` | `0` | Keep-alive wait time. `0` means use `ReadTimeout` |
-| `ReadBufferSize` | `8kb` | Read buffer per connection. It also limits header size |
-| `WriteBufferSize` | `4kb` | Write buffer per connection |
-| `CompressedFileSuffix` | `.evo.gz` | Not applied yet (see note below) |
+| `ReadBufferSize` | `8192` | Read buffer per connection. It also limits header size |
+| `WriteBufferSize` | `8192` | Write buffer per connection |
+| `CompressedFileSuffix` | `.fiber.gz` | File name suffix for cached gzip files of static content |
 | `ProxyHeader` | empty | Header that holds the client IP (see below) |
 | `GETOnly` | `false` | Reject every method except GET |
 | `DisableKeepalive` | `false` | Close the connection after each response |
@@ -83,7 +83,7 @@ These are the HTTP defaults EVO uses when there's no `HTTP` section at all:
 | `DisableDefaultContentType` | `false` | Don't send a default `Content-Type` |
 | `DisableHeaderNormalizing` | `false` | Keep header names exactly as sent |
 | `ReduceMemoryUsage` | `false` | Use less memory, more CPU |
-| `EnablePrintRoutes` | `false` | Not applied yet (see note below) |
+| `EnablePrintRoutes` | `false` | Print all routes when the server starts |
 | `Recover` | `true` | Turn a panic in a handler into a `500` |
 
 Here is the same thing as YAML. Copy it if you want to start from the defaults:
@@ -94,20 +94,20 @@ HTTP:
   Port: "8080"
   Network: tcp4
   Prefork: false
-  ServerHeader: EVO NG
+  ServerHeader: ""
   StrictRouting: false
   CaseSensitive: false
   Immutable: false
   UnescapePath: false
   ETag: false
-  BodyLimit: 128kb
-  Concurrency: 1024
-  ReadTimeout: 1s
-  WriteTimeout: 5s
+  BodyLimit: 4194304
+  Concurrency: 262144
+  ReadTimeout: 0
+  WriteTimeout: 0
   IdleTimeout: 0
-  ReadBufferSize: 8kb
-  WriteBufferSize: 4kb
-  CompressedFileSuffix: .evo.gz
+  ReadBufferSize: 8192
+  WriteBufferSize: 8192
+  CompressedFileSuffix: .fiber.gz
   ProxyHeader: ""
   GETOnly: false
   DisableKeepalive: false
@@ -119,23 +119,23 @@ HTTP:
   Recover: true
 ```
 
-EVO accepts `Network`, `Prefork`, `ETag`, `CompressedFileSuffix` and `EnablePrintRoutes`, but it doesn't pass them to the server yet. Fiber v3 moved these options, so changing them has no effect for now.
-
 Key names don't care about case or underscores. `BodyLimit`, `bodylimit` and `body_limit` all work.
 
-### Write the whole HTTP section
+### A short HTTP section is fine
 
-This part trips people up. The defaults above are used only when the `HTTP` section is missing. Once you write an `HTTP` section, every key you leave out stays empty. It does not fall back to the default.
+You only need to write the keys you want to change. Every key you leave out gets its default from the table above.
 
 ```yaml
-# Bad: Host, ReadTimeout, BodyLimit and the rest are now empty
+# Port is 9090. Host, ReadTimeout, BodyLimit, Recover and the rest keep their defaults.
 HTTP:
   Port: "9090"
 ```
 
-So when you write an `HTTP` section, copy the full block above and change what you need.
+An environment variable or a command-line argument such as `HTTP.HOST=127.0.0.1` also fills a key the section leaves out.
 
-There's one exception. `Recover` stays on when you leave it out, so a short `HTTP` section never turns crash protection off by accident.
+The defaults are fiber's own values, so a short section works exactly as it did in older EVO versions.
+
+One change for apps with no `HTTP` section at all: older versions used stricter values there (`ServerHeader: EVO NG`, `BodyLimit: 128kb`, `Concurrency: 1024`, `ReadTimeout: 1s`, `WriteTimeout: 5s`, `WriteBufferSize: 4kb`). Add an `HTTP` section with those keys if you want them back.
 
 ### Recover from panics
 
@@ -171,9 +171,9 @@ With `Recover: false`, a panic in a handler stops your app.
 
 Clients can fake these headers. Only trust `IP()` when a proxy you control sets them.
 
-### HTTP settings come from the YAML file
+### Where HTTP values come from
 
-EVO builds the HTTP config from the `HTTP` section of the YAML file. An environment variable like `HTTP_PORT` or an argument like `--HTTP.Port 9090` doesn't change the server port.
+A key written in the `HTTP` section of the YAML file always wins. An environment variable like `HTTP_PORT` or an argument like `--HTTP.Port 9090` is used only when the section doesn't set that key. When nothing sets a key, the default is used.
 
 ## YAML files
 
@@ -347,6 +347,28 @@ settings.Track("*", func() {
 })
 ```
 
+## Defaults with Register
+
+`settings.Register` declares default values. A default only fills a key that no source set, so the YAML file, environment variables, arguments and the database always win. Defaults stay in place after `Reload`, and it doesn't matter if you call `Register` before or after `evo.Setup()`.
+
+```go
+// One key at a time
+settings.Register(settings.Setting{Domain: "APP", Name: "PAGE_SIZE", Value: "20"})
+
+// A struct: every field's `default` tag
+type AppConfig struct {
+    PageSize int    `default:"20" yaml:"page_size"`
+    Theme    string `default:"light" yaml:"theme"`
+}
+var cfg AppConfig
+settings.Register("APP", &cfg)
+settings.Get("APP").Cast(&cfg) // fields the APP section leaves out get their defaults
+```
+
+A `Setting` with an empty `Value`, or a field with an empty `default` tag, sets no default.
+
+EVO and its connectors register their own defaults this way (for example `NATS.RANDOMIZE`, `KAFKA.ASYNC_WRITE` and `CACHE.MEMORY_JANITOR_INTERVAL`).
+
 ## Settings in the database
 
 When the database is enabled, EVO also loads settings from the `settings` and `settings_domain` tables. EVO doesn't create these tables. If they don't exist, EVO skips this step without an error.
@@ -354,12 +376,14 @@ When the database is enabled, EVO also loads settings from the `settings` and `s
 ## Check required keys at startup
 
 ```go
-for _, key := range []string{"DATABASE.SERVER", "DATABASE.USERNAME", "APP.SECRET"} {
+for _, key := range []string{"DATABASE.SERVER", "DATABASE.PASSWORD", "APP.SECRET"} {
     if ok, _ := settings.Has(key); !ok {
         log.Fatal("missing required config: " + key)
     }
 }
 ```
+
+A key with a registered default (like `NATS.SERVER`) always exists, so `Has` can't tell you if the user set it.
 
 ## See also
 

@@ -8,3 +8,12 @@ func ResetCallbacks() {
 	reloadCallbacks = nil
 	mu.Unlock()
 }
+
+// resetRegistry forgets every default added with Register.
+func resetRegistry(t interface{ Helper() }) {
+	t.Helper()
+	mu.Lock()
+	registry = map[string]registeredDomain{}
+	registryFlat = map[string]any{}
+	mu.Unlock()
+}

@@ -257,6 +257,11 @@ func Reload() error {
 	// 4- override args
 	LoadOSArgs()
 
+	// 5- registered defaults fill the keys still missing
+	mu.Lock()
+	applyDefaultsLocked()
+	mu.Unlock()
+
 	// Trigger reload callbacks
 	triggerReloadCallbacks()
 
@@ -494,23 +499,4 @@ func SaveToDB() error {
 	mu.RUnlock()
 
 	return saveDatabaseSettings(dataCopy)
-}
-
-// Register registers setting domains and settings definitions.
-// This is typically used by modules to declare their configuration structure.
-// Accepts SettingDomain and Setting structs in any order.
-//
-// Example:
-//
-//	settings.Register(
-//	    settings.SettingDomain{Domain: "CACHE", Title: "Cache Settings"},
-//	    settings.Setting{Domain: "CACHE", Name: "TTL", Value: "3600"},
-//	)
-//
-// Note: Currently this function stores the definitions but does not persist them to the database.
-// Future implementation will create the domains and settings in the database if enabled.
-func Register(items ...any) error {
-	// TODO: Implement database persistence of registered settings
-	// For now, this is a no-op to maintain compatibility
-	return nil
 }

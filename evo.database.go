@@ -70,7 +70,27 @@ func setupDatabase() error {
 	if err != nil {
 		return fmt.Errorf("unable to connect to database: %w", err)
 	}
+	applyPool(db, config)
 	return nil
+}
+
+// applyPool sets the pool limits that are > 0. It does nothing when the
+// driver already limited the pool (an in-memory SQLite database must keep its
+// single connection, and a max lifetime would drop its data).
+func applyPool(db *gorm.DB, config DatabaseConfig) {
+	sqlDB, err := db.DB()
+	if err != nil || sqlDB.Stats().MaxOpenConnections != 0 {
+		return
+	}
+	if config.MaxOpenConns > 0 {
+		sqlDB.SetMaxOpenConns(config.MaxOpenConns)
+	}
+	if config.MaxIdleConns > 0 {
+		sqlDB.SetMaxIdleConns(config.MaxIdleConns)
+	}
+	if config.ConnMaxLifTime > 0 {
+		sqlDB.SetConnMaxLifetime(config.ConnMaxLifTime)
+	}
 }
 
 // GetDBO return database object instance

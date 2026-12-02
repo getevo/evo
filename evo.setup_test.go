@@ -3,7 +3,6 @@ package evo
 import (
 	"os"
 	"testing"
-	"time"
 
 	"github.com/getevo/evo/v2/lib/settings"
 )
@@ -34,10 +33,12 @@ func TestSetupWithoutConfig(t *testing.T) {
 	if http.Host != "0.0.0.0" || http.Port != "8080" {
 		t.Fatalf("want 0.0.0.0:8080, got %q:%q", http.Host, http.Port)
 	}
-	if http.ServerHeader != "EVO NG" || fiberConfig.ServerHeader != "EVO NG" {
-		t.Fatalf("ServerHeader default not applied: http=%q fiber=%q", http.ServerHeader, fiberConfig.ServerHeader)
+	// Defaults match fiber's own, so a short HTTP section behaves as before.
+	if http.ServerHeader != "" || fiberConfig.ServerHeader != "" {
+		t.Fatalf("ServerHeader: want none, got http=%q fiber=%q", http.ServerHeader, fiberConfig.ServerHeader)
 	}
-	if fiberConfig.BodyLimit != 128*1024 || fiberConfig.ReadTimeout != time.Second {
+	if fiberConfig.BodyLimit != 4*1024*1024 || fiberConfig.ReadTimeout != 0 || fiberConfig.WriteTimeout != 0 ||
+		fiberConfig.Concurrency != 256*1024 || fiberConfig.ReadBufferSize != 8192 || fiberConfig.WriteBufferSize != 8192 {
 		t.Fatalf("size/duration defaults not applied: BodyLimit=%d ReadTimeout=%v", fiberConfig.BodyLimit, fiberConfig.ReadTimeout)
 	}
 	if app == nil {
