@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -78,6 +81,9 @@ type Retry int
 // OnResponse is a callback invoked after a successful response.
 type OnResponse func(resp *Resp)
 
+// openFile opens upload files; a variable so tests can simulate failures.
+var openFile = os.Open
+
 // File upload files matching the name pattern such as
 // /usr/*/bin/go* (assuming the Separator is '/')
 func File(patterns ...string) any {
@@ -97,7 +103,13 @@ func File(patterns ...string) any {
 		if s, e := os.Stat(match); e != nil || s.IsDir() {
 			continue
 		}
-		file, _ := os.Open(match)
+		file, err := openFile(match)
+		if err != nil {
+			for _, up := range uploads {
+				up.File.Close()
+			}
+			return err
+		}
 		uploads = append(uploads, FileUpload{
 			File:      file,
 			FileName:  filepath.Base(match),
@@ -143,6 +155,7 @@ func BodyRaw(v any) io.Reader {
 
 // Req is a convenient client for initiating requests
 type Req struct {
+	mu               sync.Mutex // guards client
 	client           *http.Client
 	jsonEncOpts      *jsonEncOpts
 	xmlEncOpts       *xmlEncOpts
@@ -221,6 +234,7 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 	var cacheConfig *Cache
 	var retryCount int
 	var onResponseCallbacks []OnResponse
+	var timeout *time.Duration
 	for idx, _ := range vs {
 		switch vv := vs[idx].(type) {
 		case dbg:
@@ -279,15 +293,11 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 		case *http.Client:
 			resp.client = vv
 		case Timeout:
-			if resp.client == nil {
-				resp.client = newClient()
-			}
-			resp.client.Timeout = time.Duration(vv)
+			d := time.Duration(vv)
+			timeout = &d
 		case time.Duration:
-			if resp.client == nil {
-				resp.client = newClient()
-			}
-			resp.client.Timeout = time.Duration(vv)
+			d := vv
+			timeout = &d
 		case FileUpload:
 			uploads = append(uploads, vv)
 		case []FileUpload:
@@ -374,14 +384,38 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 			rawurl = rawurl + "&" + paramStr
 		}
 	}
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	req.URL = u
+
+	if resp.client == nil {
+		resp.client = r.Client()
+	}
+	if timeout != nil {
+		// copy the client so the Transport (and its connection pool) is reused
+		// without mutating the shared or caller-provided client
+		c := *resp.client
+		c.Timeout = *timeout
+		resp.client = &c
+	}
+
 	var cacheDriver memo.Interface
+	var cacheKey string
 	if cacheConfig != nil && (req.Method == "GET" || req.Method == "HEAD") {
 		cacheDriver = cacheConfig.Interface
 		if cacheDriver == nil {
-			cacheDriver = memo.DefaultDriver()
+			cacheDriver = memo.DefaultDriver() // nil if no driver is registered: no caching
 		}
+	}
+	if cacheDriver != nil {
+		cacheKey = cacheKeyFor(req.Method, rawurl, req.Header)
 		var response SerializedResponse
-		if cacheDriver.Get("http#req#"+req.Method+"#"+rawurl, &response) {
+		if cacheDriver.Get(cacheKey, &response) {
 			if debug {
 				fmt.Println("hit cache:", rawurl)
 			}
@@ -402,22 +436,12 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 			}
 		}(resp)
 	}
-	u, err := url.Parse(rawurl)
-	if err != nil {
-		return nil, err
-	}
-	req.URL = u
-
 	if host := req.Header.Get("Host"); host != "" {
 		req.Host = host
 	}
 
 	for _, fn := range delayedFunc {
 		fn()
-	}
-
-	if resp.client == nil {
-		resp.client = r.Client()
 	}
 
 	var response *http.Response
@@ -483,8 +507,9 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 
 	if _, ok := resp.client.Transport.(*http.Transport); ok && req.Header.Get("Accept-Encoding") != "" {
 		if response.Header.Get("Content-Encoding") == "gzip" {
-			body, err := gzip.NewReader(response.Body)
+			body, err := newGzipBody(response.Body)
 			if err != nil {
+				response.Body.Close()
 				return nil, err
 			}
 			response.Body = body
@@ -499,9 +524,43 @@ func (r *Req) Do(method, rawurl string, vs ...any) (resp *Resp, err error) {
 			return nil, err
 		}
 		resp.respBody = respBody
-		cacheDriver.Set("http#req#"+req.Method+"#"+rawurl, resp.serialize(), cacheConfig.Duration)
+		cacheDriver.Set(cacheKey, resp.serialize(), cacheConfig.Duration)
 	}
 	return
+}
+
+// cacheKeyFor builds the response cache key. Credentials (Authorization,
+// Proxy-Authorization, Cookie) are part of the key so responses are never
+// shared between different users; the key is hashed so they are not stored raw.
+func cacheKeyFor(method, rawurl string, h http.Header) string {
+	sum := sha256.New()
+	for _, part := range []string{method, rawurl,
+		strings.Join(h.Values("Authorization"), "\n"),
+		strings.Join(h.Values("Proxy-Authorization"), "\n"),
+		strings.Join(h.Values("Cookie"), "\n")} {
+		sum.Write([]byte(part))
+		sum.Write([]byte{0})
+	}
+	return "http#req#" + method + "#" + hex.EncodeToString(sum.Sum(nil))
+}
+
+// gzipBody decodes a gzip response body and closes the underlying body on Close.
+type gzipBody struct {
+	*gzip.Reader
+	body io.ReadCloser
+}
+
+func newGzipBody(body io.ReadCloser) (*gzipBody, error) {
+	zr, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, err
+	}
+	return &gzipBody{Reader: zr, body: body}, nil
+}
+
+func (g *gzipBody) Close() error {
+	g.Reader.Close()
+	return g.body.Close()
 }
 
 func setBodyBytes(req *http.Request, resp *Resp, data []byte) {
@@ -641,9 +700,20 @@ func (m *multipartHelper) Upload(req *http.Request) {
 	pr, pw := io.Pipe()
 	bodyWriter := multipart.NewWriter(pw)
 	go func() {
+		// The transport closes req.Body (pr) when the request ends or fails, so
+		// pending writes return an error and this goroutine always exits.
+		var err error
+		defer func() {
+			for _, up := range m.uploads {
+				up.File.Close()
+			}
+			pw.CloseWithError(err) // nil err acts like pw.Close()
+		}()
 		for key, values := range m.form {
 			for _, value := range values {
-				bodyWriter.WriteField(key, value)
+				if err = bodyWriter.WriteField(key, value); err != nil {
+					return
+				}
 			}
 		}
 		var upload func(io.Writer, io.Reader) error
@@ -696,27 +766,25 @@ func (m *multipartHelper) Upload(req *http.Request) {
 				i++
 				up.FieldName = "file" + strconv.Itoa(i)
 			}
-			fileWriter, err := bodyWriter.CreateFormFile(up.FieldName, up.FileName)
+			var fileWriter io.Writer
+			fileWriter, err = bodyWriter.CreateFormFile(up.FieldName, up.FileName)
 			if err != nil {
-				continue
+				return
 			}
 			//iocopy
-			if upload == nil {
-				io.Copy(fileWriter, up.File)
+			if _, ok := up.File.(*os.File); ok && upload != nil {
+				err = upload(fileWriter, up.File)
 			} else {
-				if _, ok := up.File.(*os.File); ok {
-					upload(fileWriter, up.File)
-				} else {
-					io.Copy(fileWriter, up.File)
-				}
+				_, err = io.Copy(fileWriter, up.File)
 			}
-			up.File.Close()
+			if err != nil {
+				return
+			}
 		}
-		bodyWriter.Close()
-		pw.Close()
+		err = bodyWriter.Close()
 	}()
 	req.Header.Set("Content-Type", bodyWriter.FormDataContentType())
-	req.Body = io.NopCloser(pr)
+	req.Body = pr
 }
 
 func (m *multipartHelper) Dump() []byte {

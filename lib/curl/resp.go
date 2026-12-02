@@ -1,6 +1,7 @@
 package curl
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"github.com/getevo/json"
@@ -28,23 +29,54 @@ type Resp struct {
 }
 
 type SerializedResponse struct {
-	ReqBody  []byte
-	RespBody []byte
-	Cost     time.Duration
+	ReqBody    []byte
+	RespBody   []byte
+	Cost       time.Duration
+	StatusCode int
+	Header     http.Header
 }
 
 func (r *Resp) serialize() SerializedResponse {
-	return SerializedResponse{
+	s := SerializedResponse{
 		ReqBody:  r.reqBody,
 		RespBody: r.respBody,
 		Cost:     r.cost,
 	}
+	if r.resp != nil {
+		s.StatusCode = r.resp.StatusCode
+		s.Header = r.resp.Header
+	}
+	return s
 }
 
+// deserialize restores a cached response, including a synthetic *http.Response
+// so Status, Header, Dump and friends work on a cache hit.
 func (r *Resp) deserialize(s SerializedResponse) {
 	r.reqBody = s.ReqBody
 	r.respBody = s.RespBody
+	if r.respBody == nil {
+		r.respBody = []byte{}
+	}
 	r.cost = s.Cost
+	status := s.StatusCode
+	if status == 0 {
+		status = http.StatusOK // entries cached before StatusCode was stored
+	}
+	header := s.Header
+	if header == nil {
+		header = make(http.Header)
+	}
+	r.resp = &http.Response{
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		StatusCode:    status,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        header,
+		Body:          io.NopCloser(bytes.NewReader(r.respBody)),
+		ContentLength: int64(len(r.respBody)),
+		Request:       r.req,
+	}
 }
 
 // Request returns *http.Request

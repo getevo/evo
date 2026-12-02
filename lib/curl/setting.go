@@ -33,6 +33,8 @@ func newClient() *http.Client {
 
 // Client return the default underlying http client
 func (r *Req) Client() *http.Client {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.client == nil {
 		r.client = newClient()
 	}
@@ -46,6 +48,8 @@ func Client() *http.Client {
 
 // SetClient sets the underlying curl.Client.
 func (r *Req) SetClient(client *http.Client) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.client = client // use default if client == nil
 }
 
