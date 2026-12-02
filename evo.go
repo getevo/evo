@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -41,7 +42,12 @@ func Setup(params ...any) error {
 	}
 
 	settings.Register("HTTP", &http)
-	settings.Get("HTTP").Cast(&http)
+	if exists, section := settings.Has("HTTP"); exists {
+		section.Cast(&http)
+	} else {
+		// No HTTP section (e.g. no config.yml): use the struct default tags.
+		generic.Parse(defaultTags(http)).Cast(&http)
+	}
 
 	loadMCPConfig()
 
@@ -188,6 +194,18 @@ func Run() error {
 			return nil
 		}
 	}
+}
+
+// defaultTags returns field name -> `default` tag value for the struct v.
+func defaultTags(v any) map[string]any {
+	out := map[string]any{}
+	t := reflect.TypeOf(v)
+	for i := 0; i < t.NumField(); i++ {
+		if def, ok := t.Field(i).Tag.Lookup("default"); ok {
+			out[t.Field(i).Name] = def
+		}
+	}
+	return out
 }
 
 // GetFiber return fiber instance

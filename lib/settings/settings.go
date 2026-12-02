@@ -50,6 +50,7 @@ import (
 	"github.com/getevo/evo/v2/lib/db"
 	"github.com/getevo/evo/v2/lib/generic"
 	"github.com/getevo/evo/v2/lib/gpath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -155,7 +156,7 @@ func Set(key string, value any) {
 	}
 
 	// Trigger change callbacks
-	if exists && oldValue != value {
+	if exists && valuesDiffer(oldValue, value) {
 		triggerChangeCallbacks(normalizedKey, oldValue, value)
 	} else if !exists {
 		triggerChangeCallbacks(normalizedKey, nil, value)
@@ -171,7 +172,7 @@ func SetMulti(in map[string]any) {
 
 	for key, value := range in {
 		normalizedKey := normalizeKey(key)
-		if oldValue, exists := data[normalizedKey]; exists && oldValue != value {
+		if oldValue, exists := data[normalizedKey]; exists && valuesDiffer(oldValue, value) {
 			changes[normalizedKey] = [2]any{oldValue, value}
 		} else if !exists {
 			changes[normalizedKey] = [2]any{nil, value}
@@ -191,6 +192,23 @@ func SetMulti(in map[string]any) {
 	for key, change := range changes {
 		triggerChangeCallbacks(key, change[0], change[1])
 	}
+}
+
+// valuesDiffer reports whether a and b differ. It behaves like a != b, but
+// falls back to reflect.DeepEqual for values != would panic on (slices, maps,
+// structs holding them).
+func valuesDiffer(a, b any) bool {
+	if a == nil || b == nil {
+		return a != nil || b != nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return true
+	}
+	if va.Comparable() && vb.Comparable() {
+		return a != b
+	}
+	return !reflect.DeepEqual(a, b)
 }
 
 // Init initializes the settings system by loading all configuration sources.

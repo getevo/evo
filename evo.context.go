@@ -124,6 +124,11 @@ func (r *Request) WriteResponse(resp ...any) {
 				return
 			}
 		case reflect.Struct, reflect.Ptr:
+			if ref.Kind() == reflect.Ptr && ref.IsNil() {
+				// typed nil pointer: plain data (JSON null); do not call Error() on it
+				r.Response.Data = item
+				continue
+			}
 			if v, ok := item.(error); ok {
 				r.Response.Success = false
 				r.Status(StatusBadRequest)
@@ -218,7 +223,7 @@ func (r *Request) WriteResponse(resp ...any) {
 		case reflect.Bool:
 			r.Response.Success = item.(bool)
 		case reflect.Int32, reflect.Int16, reflect.Int64:
-			r.Response.Data = item.(int)
+			r.Response.Data = item
 		case reflect.String:
 			if !message {
 				r.Response.Data = item.(string)
