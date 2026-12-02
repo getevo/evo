@@ -1,7 +1,6 @@
 package s3
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -15,7 +14,8 @@ import (
 	"github.com/getevo/json"
 	"io"
 	"io/fs"
-	"path/filepath"
+	"net/url"
+	gopath "path"
 	"strings"
 )
 
@@ -44,169 +44,154 @@ func (driver *Driver) Type() string {
 }
 
 func (driver *Driver) Remove(path string) error {
-	path = driver.getRealPath(path)
-	_, err := driver.session.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	_, err = driver.session.DeleteObject(context.Background(), &s3.DeleteObjectInput{
 		Bucket: aws.String(driver.bucket),
 		Key:    aws.String(path),
 	})
 	return err
 }
 
-func (driver *Driver) RemoveAll(path string) error {
-	path = driver.getRealPath(path)
-
-	var marker *string
-	for {
-		res, err := driver.session.ListObjects(
-			context.Background(),
-			&s3.ListObjectsInput{
-				Bucket: aws.String(driver.bucket),
-				Marker: marker,
-				Prefix: aws.String(path), // e.g. Must end with a "/" for a directory
-			},
-		)
+// eachObject calls fn for every object under prefix, following pagination.
+func (driver *Driver) eachObject(prefix string, fn func(obj types.Object) error) error {
+	p := s3.NewListObjectsV2Paginator(driver.session, &s3.ListObjectsV2Input{
+		Bucket: aws.String(driver.bucket),
+		Prefix: aws.String(prefix),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(context.Background())
 		if err != nil {
 			return err
 		}
-
-		for _, obj := range res.Contents {
-			_, err := driver.session.DeleteObject(context.TODO(), &s3.DeleteObjectInput{
-				Bucket: aws.String(driver.bucket),
-				Key:    obj.Key,
-			})
-			if err != nil {
+		for _, obj := range page.Contents {
+			if err := fn(obj); err != nil {
 				return err
 			}
 		}
-
-		marker = res.NextMarker
-		if marker == nil {
-			break
-		}
 	}
-
 	return nil
 }
 
+// dirPrefix turns a directory key into a listing prefix ending with "/",
+// so "data" does not also match "data2/...".
+func dirPrefix(key string) string {
+	if key == "" {
+		return ""
+	}
+	return key + "/"
+}
+
+// parentDirs returns the directory keys between base (a dirPrefix) and key,
+// not including key itself.
+func parentDirs(base, key string) []string {
+	var dirs []string
+	rel := strings.TrimPrefix(key, base)
+	for i := 0; i < len(rel); i++ {
+		if rel[i] == '/' {
+			dirs = append(dirs, base+rel[:i])
+		}
+	}
+	return dirs
+}
+
+func (driver *Driver) RemoveAll(path string) error {
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	var prefix = dirPrefix(path)
+	return driver.eachObject(path, func(obj types.Object) error {
+		if *obj.Key != path && !strings.HasPrefix(*obj.Key, prefix) {
+			return nil
+		}
+		_, err := driver.session.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+			Bucket: aws.String(driver.bucket),
+			Key:    obj.Key,
+		})
+		return err
+	})
+}
+
 func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, error) {
-	path = driver.getRealPath(path)
-	var p = strings.Replace(path, `/`, `\`, -1)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
+	var prefix = dirPrefix(path)
 	var result []lib.FileInfo
-	var marker *string
 	var m = map[string]bool{}
-	for {
-		res, err := driver.session.ListObjects(
-			context.Background(),
-			&s3.ListObjectsInput{
-				Bucket: aws.String(driver.bucket),
-				Marker: marker,
-				Prefix: aws.String(path), // e.g. Must end with a "/" for a directory
-			},
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		for _, obj := range res.Contents {
-			if strings.HasSuffix(*obj.Key, "/.ignore") {
-				continue
+	err = driver.eachObject(prefix, func(obj types.Object) error {
+		var key = *obj.Key
+		var ignore = strings.HasSuffix(key, "/.ignore")
+		if len(recursive) == 0 || !recursive[0] {
+			var rel = key[len(prefix):]
+			if rel == "" {
+				return nil
 			}
-			if len(recursive) == 0 || !recursive[0] {
-				if filepath.Dir(*obj.Key) == p {
-					var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
-					result = append(result, info)
-				} else {
-					var first = strings.Split(strings.Trim((*obj.Key)[len(path):], "/"), "/")[0]
-					if ok, _ := m[first]; !ok {
-						m[first] = true
-						var info = lib.NewFileInfo(path+"/"+first, 0, 0755, *obj.LastModified, true, nil, driver)
-						result = append(result, info)
-					}
+			if i := strings.Index(rel, "/"); i >= 0 {
+				var dir = prefix + rel[:i]
+				if !m[dir] {
+					m[dir] = true
+					result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
 				}
-			} else {
-				var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
-				var chunks = strings.Split(*obj.Key, "/")
-				var build = ""
-
-				for i, item := range chunks {
-					if i == 0 {
-						continue
-					}
-					build += "/" + item
-					if ok, _ := m[build]; !ok {
-						m[build] = true
-						var dirInfo = lib.NewFileInfo(strings.TrimLeft(build, "/"), 0, 0755, *obj.LastModified, true, nil, driver)
-						result = append(result, dirInfo)
-
-					}
-
-				}
-
-				result = append(result, info)
+			} else if !ignore {
+				result = append(result, lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
+			}
+			return nil
+		}
+		for _, dir := range parentDirs(prefix, key) {
+			if !m[dir] {
+				m[dir] = true
+				result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
 			}
 		}
-
-		marker = res.NextMarker
-		if marker == nil {
-			break
+		if !ignore {
+			result = append(result, lib.NewFileInfo(key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
 func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 	var parts = strings.Split(match, "*")
-	var path = driver.getRealPath(parts[0])
-	var globPath = driver.getRealPath(match)
+	path, err := driver.getRealPath(parts[0])
+	if err != nil {
+		return nil, err
+	}
+	globPath, err := driver.getRealPath(match)
+	if err != nil {
+		return nil, err
+	}
+	root, err := driver.getRealPath("")
+	if err != nil {
+		return nil, err
+	}
 	g := glob.NewGlob(globPath)
 	var result []lib.FileInfo
-	var marker *string
 	var m = map[string]bool{}
-	for {
-		res, err := driver.session.ListObjects(
-			context.Background(),
-			&s3.ListObjectsInput{
-				Bucket: aws.String(driver.bucket),
-				Marker: marker,
-				Prefix: aws.String(path), // e.g. Must end with a "/" for a directory
-			},
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		for _, obj := range res.Contents {
-
-			if ok, _ := g.Match(*obj.Key); ok {
-				var info = lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver)
-				var chunks = strings.Split(*obj.Key, "/")
-				var build = ""
-
-				for i, item := range chunks {
-					if i == 0 {
-						continue
-					}
-					build += "/" + item
-					if ok, _ := m[build]; !ok {
-						m[build] = true
-						var dirInfo = lib.NewFileInfo(strings.TrimLeft(build, "/"), 0, 0755, *obj.LastModified, true, nil, driver)
-						result = append(result, dirInfo)
-
-					}
-
+	err = driver.eachObject(path, func(obj types.Object) error {
+		if ok, _ := g.Match(*obj.Key); ok {
+			for _, dir := range parentDirs(dirPrefix(root), *obj.Key) {
+				if !m[dir] {
+					m[dir] = true
+					result = append(result, lib.NewFileInfo(dir, 0, 0755, *obj.LastModified, true, nil, driver))
 				}
-				result = append(result, info)
 			}
-
+			result = append(result, lib.NewFileInfo(*obj.Key, aws.ToInt64(obj.Size), 0644, *obj.LastModified, false, nil, driver))
 		}
-
-		marker = res.NextMarker
-		if marker == nil {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
-
 }
 
 var settings = lib.StorageSettings(`^(?P<proto>s3):\/\/(?P<keyid>[\S\s]+)\:(?P<secret>[\S\s]+)@(?P<endpoint>[a-zA-Z0-9\-\_\.\:]+)\/(?P<bucket>[a-zA-Z0-9\-\_\.]+)(?P<dir>.*)`)
@@ -254,8 +239,31 @@ func (driver *Driver) WorkingDir() string {
 }
 
 func (driver *Driver) Touch(path string) error {
-	driver.Write(path, "")
-	return nil
+	key, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	head, err := driver.session.HeadObject(context.Background(), &s3.HeadObjectInput{
+		Bucket: aws.String(driver.bucket),
+		Key:    aws.String(key),
+	})
+	var notFound *types.NotFound
+	if errors.As(err, &notFound) {
+		return driver.Write(path, "")
+	}
+	if err != nil {
+		return err
+	}
+	// Copy the object onto itself to bump its mtime; keep content and metadata.
+	_, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
+		Key:               aws.String(key),
+		CopySource:        aws.String(driver.copySource(key)),
+		Bucket:            aws.String(driver.bucket),
+		MetadataDirective: types.MetadataDirectiveReplace,
+		Metadata:          head.Metadata,
+		ContentType:       head.ContentType,
+	})
+	return err
 }
 
 func (driver *Driver) WriteJson(path string, content any) error {
@@ -272,7 +280,10 @@ func (driver *Driver) Append(path string, content any) error {
 	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}
-	path = driver.getRealPath(path)
+	path, err = driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 
 	var data *bytes.Reader
 	switch v := content.(type) {
@@ -294,7 +305,10 @@ func (driver *Driver) Append(path string, content any) error {
 }
 
 func (driver *Driver) SetMetadata(path string, meta lib.Metadata) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	var tmp = map[string]string{}
 	for key, _ := range meta {
 		if key == "is_dir" || key == "size" || key == "name" || key == "mod_time" || key == "mod" {
@@ -302,9 +316,9 @@ func (driver *Driver) SetMetadata(path string, meta lib.Metadata) error {
 		}
 		tmp[key] = fmt.Sprint(meta[key])
 	}
-	var _, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
+	_, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
 		Key:               aws.String(path),
-		CopySource:        aws.String(driver.bucket + "/" + path),
+		CopySource:        aws.String(driver.copySource(path)),
 		Bucket:            aws.String(driver.bucket),
 		MetadataDirective: types.MetadataDirectiveReplace,
 		Metadata:          tmp,
@@ -313,7 +327,10 @@ func (driver *Driver) SetMetadata(path string, meta lib.Metadata) error {
 }
 
 func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 	object, err := driver.session.HeadObject(context.Background(), &s3.HeadObjectInput{
 		Bucket: aws.String(driver.bucket),
 		Key:    aws.String(path),
@@ -325,7 +342,7 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 	if meta == nil {
 		meta = lib.Metadata{}
 	}
-	meta["name"] = filepath.Base(path)
+	meta["name"] = gopath.Base(path)
 	meta["size"] = fmt.Sprint(aws.ToInt64(object.ContentLength))
 	meta["is_dir"] = "false"
 	meta["mode"] = "0644"
@@ -335,53 +352,41 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 }
 
 func (driver *Driver) CopyDir(src, dest string) error {
-	src = driver.getRealPath(src)
-	dest = driver.getRealPath(dest)
-
-	var marker *string
-	for {
-		res, err := driver.session.ListObjects(
-			context.Background(),
-			&s3.ListObjectsInput{
-				Bucket: aws.String(driver.bucket),
-				Marker: marker,
-				Prefix: aws.String(src), // e.g. Must end with a "/" for a directory
-			},
-		)
-		if err != nil {
-			return err
-		}
-
-		for _, obj := range res.Contents {
-			var file = (*obj.Key)[len(src):]
-
-			var _, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
-				Key:               aws.String(dest + file),
-				CopySource:        aws.String(driver.bucket + "/" + src + file),
-				Bucket:            aws.String(driver.bucket),
-				MetadataDirective: types.MetadataDirectiveCopy,
-			})
-			if err != nil {
-				return err
-			}
-		}
-
-		marker = res.NextMarker
-		if marker == nil {
-			break
-		}
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
 	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
+	var srcPrefix, destPrefix = dirPrefix(src), dirPrefix(dest)
 
-	return nil
+	return driver.eachObject(srcPrefix, func(obj types.Object) error {
+		var file = (*obj.Key)[len(srcPrefix):]
+		_, err := driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
+			Key:               aws.String(destPrefix + file),
+			CopySource:        aws.String(driver.copySource(*obj.Key)),
+			Bucket:            aws.String(driver.bucket),
+			MetadataDirective: types.MetadataDirectiveCopy,
+		})
+		return err
+	})
 }
 
 func (driver *Driver) CopyFile(src, dest string) error {
-	src = driver.getRealPath(src)
-	dest = driver.getRealPath(dest)
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
+	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
 
-	var _, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
+	_, err = driver.session.CopyObject(context.Background(), &s3.CopyObjectInput{
 		Key:               aws.String(dest),
-		CopySource:        aws.String(driver.bucket + "/" + src),
+		CopySource:        aws.String(driver.copySource(src)),
 		Bucket:            aws.String(driver.bucket),
 		MetadataDirective: types.MetadataDirectiveCopy,
 	})
@@ -389,7 +394,10 @@ func (driver *Driver) CopyFile(src, dest string) error {
 }
 
 func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return lib.FileInfo{}, err
+	}
 	object, err := driver.session.HeadObject(context.Background(), &s3.HeadObjectInput{
 		Bucket: aws.String(driver.bucket),
 		Key:    aws.String(path),
@@ -402,8 +410,11 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 }
 
 func (driver *Driver) IsFileExists(path string) bool {
-	path = driver.getRealPath(path)
-	_, err := driver.session.HeadObject(context.Background(), &s3.HeadObjectInput{
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
+	_, err = driver.session.HeadObject(context.Background(), &s3.HeadObjectInput{
 		Bucket: aws.String(driver.bucket),
 		Key:    aws.String(path),
 	})
@@ -411,25 +422,20 @@ func (driver *Driver) IsFileExists(path string) bool {
 }
 
 func (driver *Driver) IsDirExists(path string) bool {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 
-	var result, err = driver.session.ListObjects(context.Background(), &s3.ListObjectsInput{
-		Bucket: aws.String(driver.bucket),
-		Prefix: aws.String(path),
+	result, err := driver.session.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{
+		Bucket:  aws.String(driver.bucket),
+		Prefix:  aws.String(dirPrefix(path)),
+		MaxKeys: aws.Int32(1),
 	})
 	if err != nil {
 		return false
 	}
-	if len(result.Contents) == 0 {
-		return false
-	}
-	for _, item := range result.Contents {
-		if *item.Key == path {
-			return false
-		}
-	}
-
-	return true
+	return len(result.Contents) > 0
 }
 
 func (driver *Driver) IsDir(path string) bool {
@@ -437,7 +443,10 @@ func (driver *Driver) IsDir(path string) bool {
 }
 
 func (driver *Driver) ReadAll(path string) ([]byte, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := driver.session.GetObject(context.Background(), &s3.GetObjectInput{
 		Bucket: aws.String(driver.bucket),
@@ -447,10 +456,7 @@ func (driver *Driver) ReadAll(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer result.Body.Close()
-	var reader = bufio.NewReader(result.Body)
-	body := bytes.NewBuffer(nil)
-	io.Copy(body, reader)
-	return body.Bytes(), nil
+	return io.ReadAll(result.Body)
 }
 
 func (driver *Driver) ReadAllString(path string) (string, error) {
@@ -467,7 +473,10 @@ func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
 }
 
 func (driver *Driver) Write(path string, content any) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 
 	var data *bytes.Reader
 	switch v := content.(type) {
@@ -479,7 +488,7 @@ func (driver *Driver) Write(path string, content any) error {
 		return fmt.Errorf("invalid content type")
 	}
 
-	_, err := driver.session.PutObject(context.Background(), &s3.PutObjectInput{
+	_, err = driver.session.PutObject(context.Background(), &s3.PutObjectInput{
 		Bucket: aws.String(driver.bucket),
 		Key:    aws.String(path),
 		Body:   data,
@@ -489,8 +498,32 @@ func (driver *Driver) Write(path string, content any) error {
 
 }
 
-func (driver *Driver) getRealPath(path string) string {
-	path = filepath.Clean(filepath.Join(driver.Dir, path))
-	path = strings.Replace(path, `\`, `/`, -1)
-	return path
+// getRealPath joins p onto the working dir as an S3 key. S3 keys always use
+// "/", so it uses the path package (not filepath) and rejects any path that
+// escapes the working dir.
+func (driver *Driver) getRealPath(p string) (string, error) {
+	var root = strings.Trim(gopath.Clean("/"+strings.ReplaceAll(driver.Dir, `\`, "/")), "/")
+	var key = strings.TrimPrefix(gopath.Join(root, strings.ReplaceAll(p, `\`, "/")), "/")
+	if key == "." {
+		key = ""
+	}
+	if root == "" {
+		if key == ".." || strings.HasPrefix(key, "../") {
+			return "", fmt.Errorf("path %q escapes the storage root", p)
+		}
+		return key, nil
+	}
+	if key != root && !strings.HasPrefix(key, root+"/") {
+		return "", fmt.Errorf("path %q escapes the storage root", p)
+	}
+	return key, nil
+}
+
+// copySource returns the URL-encoded "bucket/key" that CopyObject requires.
+func (driver *Driver) copySource(key string) string {
+	parts := strings.Split(driver.bucket+"/"+key, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	return strings.Join(parts, "/")
 }
