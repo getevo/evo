@@ -16,7 +16,11 @@ import (
 	"golang.org/x/text/language"
 )
 
-var builtinTitleCaser = cases.Title(language.English, cases.NoLower)
+// titleCase title-cases s. A cases.Caser is not safe for concurrent use, so a
+// new one is created per call (cheap) instead of sharing a package-level Caser.
+func titleCase(s string) string {
+	return cases.Title(language.English, cases.NoLower).String(s)
+}
 
 func init() {
 	registerBuiltins()
@@ -27,7 +31,7 @@ func registerBuiltins() {
 
 	RegisterFunc("upper", strings.ToUpper)
 	RegisterFunc("lower", strings.ToLower)
-	RegisterFunc("title", builtinTitleCaser.String)
+	RegisterFunc("title", titleCase)
 	RegisterFunc("trim", strings.TrimSpace)
 	RegisterFunc("trimLeft", strings.TrimLeft)
 	RegisterFunc("trimRight", strings.TrimRight)

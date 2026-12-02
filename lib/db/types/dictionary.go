@@ -106,11 +106,11 @@ func (dict *Dictionary[K, V]) String() string {
 
 // JSON serializes the dictionary into JSON format (Thread-Safe)
 func (dict *Dictionary[K, V]) JSON() ([]byte, error) {
-	dict.mu.RLock()
-	defer dict.mu.RUnlock()
 	if dict == nil {
 		return []byte("null"), nil
 	}
+	dict.mu.RLock()
+	defer dict.mu.RUnlock()
 	if len(dict.items) == 0 {
 		return []byte("[]"), nil
 	}
@@ -135,7 +135,8 @@ func (dict *Dictionary[K, V]) Scan(val any) error {
 	defer dict.mu.Unlock()
 
 	if val == nil {
-		*dict = Dictionary[K, V]{}
+		// Reset only the items; overwriting *dict would also reset the held mutex.
+		dict.items = nil
 		return nil
 	}
 

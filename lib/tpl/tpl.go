@@ -13,8 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/getevo/evo/v2/lib/dot"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 )
 
 const defaultCacheLimit = 1000
@@ -611,8 +609,6 @@ func resolve(path string, params []any) (any, bool) {
 	return nil, false
 }
 
-var titleCaser = cases.Title(language.English, cases.NoLower)
-
 // applyModifier applies a built-in transform or registered function as a modifier.
 // Returns (result, true) when the modifier is recognised; ("", false) for default-value strings.
 func applyModifier(str string, val any, mod string) (string, bool) {
@@ -622,7 +618,7 @@ func applyModifier(str string, val any, mod string) (string, bool) {
 	case "lower":
 		return strings.ToLower(str), true
 	case "title":
-		return titleCaser.String(str), true
+		return titleCase(str), true
 	case "html":
 		return htmlpkg.EscapeString(str), true
 	case "url":

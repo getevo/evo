@@ -34,14 +34,36 @@ type ConcurrentMapShared[K comparable, V any] struct {
 
 // create initializes a ConcurrentMap with a custom sharding function.
 func create[K comparable, V any](sharding func(key K) uint32) Map[K, V] {
-	m := Map[K, V]{
-		sharding: sharding,
-		shards:   make([]*ConcurrentMapShared[K, V], SHARD_COUNT),
+	return Map[K, V]{sharding: sharding, shards: newShards[K, V]()}
+}
+
+func newShards[K comparable, V any]() []*ConcurrentMapShared[K, V] {
+	shards := make([]*ConcurrentMapShared[K, V], SHARD_COUNT)
+	for i := range shards {
+		shards[i] = &ConcurrentMapShared[K, V]{items: make(map[K]V)}
 	}
-	for i := 0; i < SHARD_COUNT; i++ {
-		m.shards[i] = &ConcurrentMapShared[K, V]{items: make(map[K]V)}
+	return shards
+}
+
+// defaultSharding hashes any comparable key via its fmt representation.
+func defaultSharding[K comparable](key K) uint32 {
+	return fnv32(fmt.Sprintf("%v", key))
+}
+
+// initialized reports whether the map has shards. A zero-value Map (declared
+// with `var m Map[K, V]`) has none until Scan is called.
+func (m Map[K, V]) initialized() bool {
+	return len(m.shards) > 0 && m.sharding != nil
+}
+
+// writeShard returns the shard for key, panicking with a clear message on a
+// zero-value Map. Value receivers cannot initialize the caller's Map, so a
+// write would otherwise be silently lost.
+func (m Map[K, V]) writeShard(key K) *ConcurrentMapShared[K, V] {
+	if !m.initialized() {
+		panic("types.Map: write to uninitialized Map; create it with NewMap or Scan")
 	}
-	return m
+	return m.shards[uint(m.sharding(key))%uint(SHARD_COUNT)]
 }
 
 // NewMap creates a new ConcurrentMap with string keys and a default sharding function.
@@ -59,15 +81,19 @@ func NewMapWithCustomShardingFunction[K comparable, V any](sharding func(key K) 
 	return create[K, V](sharding)
 }
 
-// GetShard returns the shard corresponding to the given key.
+// GetShard returns the shard corresponding to the given key, or nil for a
+// zero-value Map.
 func (m Map[K, V]) GetShard(key K) *ConcurrentMapShared[K, V] {
+	if !m.initialized() {
+		return nil
+	}
 	return m.shards[uint(m.sharding(key))%uint(SHARD_COUNT)]
 }
 
 // MSet sets multiple key-value pairs in the map concurrently.
 func (m Map[K, V]) MSet(data map[K]V) {
 	for key, value := range data {
-		shard := m.GetShard(key)
+		shard := m.writeShard(key)
 		shard.Lock()
 		shard.items[key] = value
 		shard.Unlock()
@@ -76,7 +102,7 @@ func (m Map[K, V]) MSet(data map[K]V) {
 
 // Set inserts or updates a value in the map under the specified key.
 func (m Map[K, V]) Set(key K, value V) {
-	shard := m.GetShard(key)
+	shard := m.writeShard(key)
 	shard.Lock()
 	shard.items[key] = value
 	shard.Unlock()
@@ -88,7 +114,7 @@ type UpsertCb[V any] func(exist bool, valueInMap V, newValue V) V
 
 // Upsert inserts or updates a value in the map using a callback function.
 func (m Map[K, V]) Upsert(key K, value V, cb UpsertCb[V]) (res V) {
-	shard := m.GetShard(key)
+	shard := m.writeShard(key)
 	shard.Lock()
 	v, ok := shard.items[key]
 	res = cb(ok, v, value)
@@ -99,7 +125,7 @@ func (m Map[K, V]) Upsert(key K, value V, cb UpsertCb[V]) (res V) {
 
 // SetIfAbsent sets a value in the map only if the key does not already exist.
 func (m Map[K, V]) SetIfAbsent(key K, value V) bool {
-	shard := m.GetShard(key)
+	shard := m.writeShard(key)
 	shard.Lock()
 	_, ok := shard.items[key]
 	if !ok {
@@ -112,6 +138,10 @@ func (m Map[K, V]) SetIfAbsent(key K, value V) bool {
 // Get retrieves a value by key from the map.
 func (m Map[K, V]) Get(key K) (V, bool) {
 	shard := m.GetShard(key)
+	if shard == nil {
+		var zero V
+		return zero, false
+	}
 	shard.RLock()
 	val, ok := shard.items[key]
 	shard.RUnlock()
@@ -121,6 +151,9 @@ func (m Map[K, V]) Get(key K) (V, bool) {
 // Exists checks if a key exists in the map
 func (m Map[K, V]) Exists(key K) bool {
 	shard := m.GetShard(key)
+	if shard == nil {
+		return false
+	}
 	shard.RLock()
 	_, ok := shard.items[key]
 	shard.RUnlock()
@@ -130,6 +163,9 @@ func (m Map[K, V]) Exists(key K) bool {
 // Remove deletes a key-value pair from the map.
 func (m Map[K, V]) Remove(key K) {
 	shard := m.GetShard(key)
+	if shard == nil {
+		return
+	}
 	shard.Lock()
 	delete(shard.items, key)
 	shard.Unlock()
@@ -141,6 +177,10 @@ type RemoveCb[K any, V any] func(key K, v V, exists bool) bool
 // RemoveCb removes a key-value pair if the callback condition returns true.
 func (m Map[K, V]) RemoveCb(key K, cb RemoveCb[K, V]) bool {
 	shard := m.GetShard(key)
+	if shard == nil {
+		var zero V
+		return cb(key, zero, false)
+	}
 	shard.Lock()
 	v, ok := shard.items[key]
 	remove := cb(key, v, ok)
@@ -211,59 +251,57 @@ func (m *Map[K, V]) Scan(src any) error {
 	case string:
 		bytes = []byte(v)
 	case nil:
-		return nil
 	default:
 		return fmt.Errorf("Map.Scan: unsupported type %T", src)
 	}
 	var all map[K]V
-	if err := json.Unmarshal(bytes, &all); err != nil {
-		return err
+	if bytes != nil {
+		if err := json.Unmarshal(bytes, &all); err != nil {
+			return err
+		}
 	}
-	// Initialize shards if the map was created as a zero value (e.g. loaded by GORM).
-	if m.shards == nil {
-		m.shards = make([]*ConcurrentMapShared[K, V], SHARD_COUNT)
-		for i := range m.shards {
-			m.shards[i] = &ConcurrentMapShared[K, V]{items: make(map[K]V)}
-		}
-		// Default sharding: fmt.Sprintf hash (safe for any comparable K).
-		m.sharding = func(key K) uint32 {
-			h := uint32(2166136261)
-			for _, c := range fmt.Sprintf("%v", key) {
-				h ^= uint32(c)
-				h *= 16777619
-			}
-			return h
-		}
+	// Initialize shards if the map was created as a zero value (e.g. loaded by
+	// GORM, including from a NULL column). Scan has a pointer receiver, so the
+	// initialization sticks for later Set/Get calls.
+	if !m.initialized() {
+		m.shards = newShards[K, V]()
+		m.sharding = defaultSharding[K]
 	}
 	m.MSet(all)
 	return nil
 }
 
 // Iterate returns a channel to iterate over all key-value pairs in the map.
+// It takes a snapshot of the map and returns a buffered, already-closed
+// channel, so no lock is held while the consumer reads and a consumer that
+// stops early leaks nothing.
 func (m Map[K, V]) Iterate() <-chan struct {
 	Key   K
 	Value V
 } {
+	var snapshot []struct {
+		Key   K
+		Value V
+	}
+	for _, shard := range m.shards {
+		shard.RLock()
+		for key, value := range shard.items {
+			snapshot = append(snapshot, struct {
+				Key   K
+				Value V
+			}{Key: key, Value: value})
+		}
+		shard.RUnlock()
+	}
+
 	out := make(chan struct {
 		Key   K
 		Value V
-	})
-
-	// Iterate synchronously over shards and keys
-	go func() {
-		defer close(out)
-		for _, shard := range m.shards {
-			shard.RLock()
-			for key, value := range shard.items {
-				out <- struct {
-					Key   K
-					Value V
-				}{Key: key, Value: value}
-			}
-			shard.RUnlock()
-		}
-	}()
-
+	}, len(snapshot))
+	for _, kv := range snapshot {
+		out <- kv
+	}
+	close(out)
 	return out
 }
 
