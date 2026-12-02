@@ -12,6 +12,9 @@ import (
 	"github.com/getevo/evo/v2/lib/log"
 )
 
+// now is the clock used for file names; replaced in tests.
+var now = time.Now
+
 // Config defines the file logger configuration.
 type Config struct {
 	Path       string                        // Directory for log files
@@ -35,7 +38,10 @@ type fileLogger struct {
 	fileSize    int64
 	mutex       sync.Mutex
 	currentDate string
+	nextCheck   time.Time // next time the file name may change (minute boundary)
 	done        chan struct{}
+	closeOnce   sync.Once
+	closed      bool
 }
 
 // NewFileLogger creates a file logger writer function.
@@ -71,7 +77,7 @@ func newFileLogger(config ...Config) *fileLogger {
 
 	f := &fileLogger{
 		config:      cfg,
-		currentDate: time.Now().Format("2006-01-02"),
+		currentDate: now().Format("2006-01-02"),
 		done:        make(chan struct{}),
 	}
 
@@ -90,6 +96,10 @@ func (f *fileLogger) openLogFile() {
 }
 
 func (f *fileLogger) openLogFileLocked() {
+	if f.closed {
+		return
+	}
+	f.nextCheck = now().Truncate(time.Minute).Add(time.Minute)
 	path := f.getFilePath()
 	if path == f.filePath && f.file != nil {
 		return
@@ -124,7 +134,7 @@ func (f *fileLogger) openLogFileLocked() {
 
 // getFilePath generates the log file path with the current date/time.
 func (f *fileLogger) getFilePath() string {
-	now := time.Now()
+	now := now()
 	name := f.config.FileName
 	// Replace longer patterns first to avoid partial matches
 	name = strings.ReplaceAll(name, "%mm", now.Format("04"))
@@ -144,6 +154,15 @@ func (f *fileLogger) writeLog(entry *log.Entry) {
 
 	if f.writer == nil {
 		return
+	}
+
+	// The finest file name wildcard is %mm, so the name can only change on a
+	// minute boundary; reopen when it does (e.g. hourly files).
+	if !now().Before(f.nextCheck) {
+		f.openLogFileLocked()
+		if f.writer == nil {
+			return
+		}
 	}
 
 	n, err := f.writer.WriteString(line)
@@ -173,9 +192,16 @@ func (f *fileLogger) rotateBySizeLocked() {
 		f.file.Close()
 	}
 
-	// Rename current file with timestamp suffix
-	ts := time.Now().Format("150405")
-	os.Rename(f.filePath, f.filePath+"."+ts)
+	// Rename current file with a date+time suffix; add a counter when several
+	// rotations happen in the same second so no rotated file is overwritten.
+	rotated := f.filePath + "." + now().Format("20060102-150405")
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(rotated); os.IsNotExist(err) {
+			break
+		}
+		rotated = f.filePath + "." + now().Format("20060102-150405") + "." + fmt.Sprint(i)
+	}
+	os.Rename(f.filePath, rotated)
 
 	// Open new file at same path
 	file, err := os.OpenFile(f.filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -198,16 +224,20 @@ func (f *fileLogger) Flush() {
 }
 
 // Close flushes and closes the file logger.
+// It is safe to call more than once; later writes are dropped.
 func (f *fileLogger) Close() {
-	close(f.done)
+	f.closeOnce.Do(func() { close(f.done) })
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
+	f.closed = true
 	if f.writer != nil {
 		f.writer.Flush()
 	}
 	if f.file != nil {
 		f.file.Close()
 	}
+	f.writer = nil
+	f.file = nil
 }
 
 // startAutoFlush periodically flushes the write buffer.
@@ -230,6 +260,7 @@ func (f *fileLogger) startAutoFlush() {
 
 // startLogRotation rotates the log file at midnight.
 func (f *fileLogger) startLogRotation() {
+	f.cleanupOldLogs()
 	for {
 		now := time.Now()
 		next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
@@ -244,16 +275,11 @@ func (f *fileLogger) startLogRotation() {
 
 // rotateLog closes the current log file and opens a new one if the filename changed.
 func (f *fileLogger) rotateLog() {
-	f.currentDate = time.Now().Format("2006-01-02")
-
-	// Flush before rotating
 	f.mutex.Lock()
-	if f.writer != nil {
-		f.writer.Flush()
-	}
+	f.currentDate = now().Format("2006-01-02")
+	f.openLogFileLocked()
 	f.mutex.Unlock()
 
-	f.openLogFile()
 	f.cleanupOldLogs()
 }
 
@@ -276,7 +302,9 @@ func (f *fileLogger) cleanupOldLogs() {
 	rotated, _ := filepath.Glob(filepath.Join(f.config.Path, pattern+".*"))
 	matches = append(matches, rotated...)
 
+	f.mutex.Lock()
 	currentPath := f.filePath
+	f.mutex.Unlock()
 	for _, match := range matches {
 		if match == currentPath {
 			continue

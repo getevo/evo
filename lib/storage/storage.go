@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"reflect"
 	"regexp"
+	"sync"
 )
 
 // A FileInfo describes a file and is returned by Stat and Lstat.
@@ -53,6 +54,7 @@ const (
 
 var availableDrivers = []lib.Driver{&filesystem.Driver{}, &s3.Driver{}, &ftp.Driver{}, &sftp.Driver{}}
 var Pool = map[string]lib.Driver{}
+var poolMu sync.RWMutex
 
 func Drivers() []lib.Driver {
 	return availableDrivers
@@ -61,8 +63,10 @@ func Drivers() []lib.Driver {
 var configRegex = regexp.MustCompile(`(?m)^([a-zA-Z0-9\_\-]+)://`)
 
 func NewStorageInstance(tag string, storage string) (*lib.Driver, error) {
-	if _, ok := Pool[tag]; ok {
-
+	poolMu.RLock()
+	_, exists := Pool[tag]
+	poolMu.RUnlock()
+	if exists {
 		return nil, fmt.Errorf("another storage instance with same name exists. %s", tag)
 	}
 	var config = configRegex.FindAllStringSubmatch(storage, -1)
@@ -80,6 +84,12 @@ func NewStorageInstance(tag string, storage string) (*lib.Driver, error) {
 			if err != nil {
 				return nil, err
 			}
+			poolMu.Lock()
+			defer poolMu.Unlock()
+			// re-check: another goroutine may have registered tag during Init
+			if _, ok := Pool[tag]; ok {
+				return nil, fmt.Errorf("another storage instance with same name exists. %s", tag)
+			}
 			Pool[tag] = obj
 			return &obj, nil
 		}
@@ -88,13 +98,22 @@ func NewStorageInstance(tag string, storage string) (*lib.Driver, error) {
 }
 
 func GetStorage(tag string) lib.Driver {
+	poolMu.RLock()
 	var storage, ok = Pool[tag]
+	poolMu.RUnlock()
 	if !ok {
 		return nil
 	}
 	return storage
 }
 
+// Instances returns a copy of the registered storages.
 func Instances() map[string]lib.Driver {
-	return Pool
+	poolMu.RLock()
+	defer poolMu.RUnlock()
+	var result = make(map[string]lib.Driver, len(Pool))
+	for k, v := range Pool {
+		result[k] = v
+	}
+	return result
 }

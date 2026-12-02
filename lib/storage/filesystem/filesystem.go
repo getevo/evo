@@ -30,17 +30,26 @@ func (driver *Driver) Type() string {
 }
 
 func (driver *Driver) Remove(path string) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return os.Remove(path)
 }
 
 func (driver *Driver) RemoveAll(path string) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return os.RemoveAll(path)
 }
 
 func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 	if len(recursive) == 0 || recursive[0] == false {
 		f, err := os.Open(path)
 		if err != nil {
@@ -60,7 +69,7 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 	}
 
 	var result []lib.FileInfo
-	err := filepath.Walk(path, func(path string, item os.FileInfo, err error) error {
+	err = filepath.Walk(path, func(path string, item os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -72,8 +81,11 @@ func (driver *Driver) List(path string, recursive ...bool) ([]lib.FileInfo, erro
 
 func (driver *Driver) Search(match string) ([]lib.FileInfo, error) {
 	var result []lib.FileInfo
-	match = strings.TrimRight(driver.Dir, "/") + "/" + strings.TrimLeft(match, "/")
-	var files, err = filepath.Glob(match)
+	match, err := driver.getRealPath(match)
+	if err != nil {
+		return result, err
+	}
+	files, err := filepath.Glob(match)
 	if err != nil {
 		return result, err
 	}
@@ -96,12 +108,22 @@ func (driver *Driver) Init(input string) error {
 	}
 	return driver.SetWorkingDir(params["dir"])
 }
+
+// SetWorkingDir sets the storage root. An absolute path is used as is; a
+// relative path is resolved against the current working dir (or the process
+// CWD when none is set yet). It is not confined to the current working dir.
 func (driver *Driver) SetWorkingDir(path string) error {
-	path = driver.getRealPath(path)
-	driver.Dir = path
-	if !gpath.IsDir(driver.Dir) {
-		return fmt.Errorf("invalid dir %s", driver.Dir)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(driver.Dir, path)
 	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if !gpath.IsDir(path) {
+		return fmt.Errorf("invalid dir %s", path)
+	}
+	driver.Dir = path
 	return nil
 }
 
@@ -110,8 +132,11 @@ func (driver *Driver) WorkingDir() string {
 }
 
 func (driver *Driver) Touch(path string) error {
-	path = driver.getRealPath(path)
-	_, err := os.Stat(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stat(path)
 	if os.IsNotExist(err) {
 		file, err := os.Create(path)
 		if err != nil {
@@ -137,12 +162,18 @@ func (driver *Driver) WriteJson(path string, content any) error {
 }
 
 func (driver *Driver) Append(path string, content any) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return gpath.Append(path, content)
 }
 
 func (driver *Driver) SetMetadata(path string, meta lib.Metadata) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -162,20 +193,35 @@ func (driver *Driver) GetMetadata(path string) (*lib.Metadata, error) {
 }
 
 func (driver *Driver) CopyDir(src, dest string) error {
-	src = filepath.Join(driver.Dir, src)
-	dest = filepath.Join(driver.Dir, dest)
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
+	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
 	return gpath.CopyDir(src, dest)
 }
 
 func (driver *Driver) CopyFile(src, dest string) error {
-	src = filepath.Join(driver.Dir, src)
-	dest = filepath.Join(driver.Dir, dest)
+	src, err := driver.getRealPath(src)
+	if err != nil {
+		return err
+	}
+	dest, err = driver.getRealPath(dest)
+	if err != nil {
+		return err
+	}
 	return gpath.CopyFile(src, dest)
 }
 
 func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
-	path = driver.getRealPath(path)
-	var stat, err = os.Stat(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return lib.FileInfo{}, err
+	}
+	stat, err := os.Stat(path)
 	if err != nil {
 		return lib.FileInfo{}, err
 	}
@@ -183,21 +229,34 @@ func (driver *Driver) Stat(path string) (lib.FileInfo, error) {
 }
 
 func (driver *Driver) IsFileExists(path string) bool {
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 	return gpath.IsFileExist(path)
 }
 
 func (driver *Driver) IsDirExists(path string) bool {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 	return gpath.IsDirExist(path)
 }
 
 func (driver *Driver) IsDir(path string) bool {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return false
+	}
 	return gpath.IsDir(path)
 }
 
 func (driver *Driver) ReadAll(path string) ([]byte, error) {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return nil, err
+	}
 	return gpath.ReadFile(path)
 }
 
@@ -207,7 +266,10 @@ func (driver *Driver) ReadAllString(path string) (string, error) {
 }
 
 func (driver *Driver) Mkdir(path string, perm ...fs.FileMode) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	if len(perm) == 0 {
 		perm = []fs.FileMode{0755}
 	}
@@ -215,7 +277,10 @@ func (driver *Driver) Mkdir(path string, perm ...fs.FileMode) error {
 }
 
 func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
-	path = driver.getRealPath(path)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
 	if len(perm) == 0 {
 		perm = []fs.FileMode{0755}
 	}
@@ -223,10 +288,24 @@ func (driver *Driver) MkdirAll(path string, perm ...fs.FileMode) error {
 }
 
 func (driver *Driver) Write(path string, content any) error {
-	return gpath.Write(driver.getRealPath(path), content)
+	path, err := driver.getRealPath(path)
+	if err != nil {
+		return err
+	}
+	return gpath.Write(path, content)
 }
 
-func (driver *Driver) getRealPath(path string) string {
-	path, _ = filepath.Abs(filepath.Clean(filepath.Join(driver.Dir, path)))
-	return path
+// getRealPath joins path onto the working dir and rejects any result that
+// escapes it (e.g. "../x" or "a/../../x").
+func (driver *Driver) getRealPath(path string) (string, error) {
+	root, err := filepath.Abs(driver.Dir)
+	if err != nil {
+		return "", err
+	}
+	var full = filepath.Join(root, path)
+	rel, err := filepath.Rel(root, full)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes the storage root", path)
+	}
+	return full, nil
 }
