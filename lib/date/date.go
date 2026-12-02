@@ -47,6 +47,13 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 	} else if fields[0] == "today" {
 		return d, nil
 	}
+	// "month start" means "this month start"
+	for _, unit := range []string{"year", "month", "week", "day", "hour", "minute", "second"} {
+		if strings.HasPrefix(fields[0], unit) && strings.Contains(expr, "start") {
+			fields = append([]string{"this"}, fields...)
+			break
+		}
+	}
 	if len(fields) < 2 {
 		return d, fmt.Errorf("unable to parse date expression:%s", expr)
 	}
@@ -54,7 +61,9 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 	if fields[0] == "next" {
 		i = 1
 	} else if fields[0] == "last" {
-		i = 2
+		i = -1
+	} else if fields[0] == "this" {
+		i = 0
 	} else {
 		var err error
 		i, err = strconv.Atoi(fields[0])
@@ -76,14 +85,14 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 	}
 
 	if strings.HasPrefix(fields[1], "year") {
-		d.Base = d.Base.AddDate(i, 0, 0)
+		d.Base = addMonths(d.Base, i*12)
 		if strings.Contains(expr, "start") {
 			d.Base = time.Date(d.Base.Year(), 1, 1, 0, 0, 0, 0, d.Base.Location())
 		}
 	} else if strings.HasPrefix(fields[1], "month") {
-		d.Base = d.Base.AddDate(0, i, 0)
+		d.Base = addMonths(d.Base, i)
 		if strings.Contains(expr, "start") {
-			d.Base = time.Date(d.Base.Year(), d.Base.Month(), 0, 0, 0, 0, 0, d.Base.Location())
+			d.Base = time.Date(d.Base.Year(), d.Base.Month(), 1, 0, 0, 0, 0, d.Base.Location())
 		}
 	} else if strings.HasPrefix(fields[1], "day") {
 		d.Base = d.Base.AddDate(0, 0, i)
@@ -119,6 +128,14 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 
 	return d, nil
 
+}
+
+// addMonths moves t by n months, clamping the day to the last day of the target
+// month (Mar 31 - 1 month = Feb 28/29), unlike time.AddDate which overflows.
+func addMonths(t time.Time, n int) time.Time {
+	y, m, day := t.Date()
+	lastDay := time.Date(y, m+time.Month(n)+1, 0, 0, 0, 0, 0, t.Location()).Day()
+	return time.Date(y, m+time.Month(n), min(day, lastDay), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
 }
 
 // DiffUnix add int64 to given date then return timestamp

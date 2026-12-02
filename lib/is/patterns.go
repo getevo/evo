@@ -282,7 +282,7 @@ const (
 	// pBase64    string = "^(?:[A-Za-z0-9+\\/]{4})*(?:[A-Za-z0-9+\\/]{2}==|[A-Za-z0-9+\\/]{3}=|[A-Za-z0-9+\\/]{4})$"
 	// pPrintableASCII string = "^[\x20-\x7E]+$"
 	pDataURI  string = "^data:.+\\/(.+);base64$"
-	pDNSName  string = `^([a-zA-Z0-9]{1}[a-zA-Z0-9_-]{1,62}){1}(.[a-zA-Z0-9]{1}[a-zA-Z0-9_-]{1,62})*$`
+	pDNSName  string = `^([a-zA-Z0-9][a-zA-Z0-9_-]{0,62})(\.[a-zA-Z0-9][a-zA-Z0-9_-]{0,62})*$`
 	pURL      string = `^((ftp|https?):\/\/)?(\S+(:\S*)?@)?((([1-9]\d?|1\d\d|2[01]\d|22[0-3])(\.(1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.([0-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(([a-zA-Z0-9]+([-\.][a-zA-Z0-9]+)*)|((www\.)?))?(([a-z\x{00a1}-\x{ffff}0-9]+-?-?)*[a-z\x{00a1}-\x{ffff}0-9]+)(?:\.([a-z\x{00a1}-\x{ffff}]{2,}))?))(:(\d{1,5}))?((\/|\?|#)[^\s]*)?$`
 	pSSN      string = `^\d{3}[- ]?\d{2}[- ]?\d{4}$`
 	pWinPath  string = `^[a-zA-Z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]*$`
@@ -325,4 +325,11 @@ var (
 	rxWinPath  = regexp.MustCompile(pWinPath)
 	rxUnixPath = regexp.MustCompile(pUnixPath)
 	rxSemver   = regexp.MustCompile(pSemver)
+)
+
+// Patterns shared by Hexadecimal, UUID and RGBAColor.
+var (
+	rxHexadecimal = regexp.MustCompile(`^[0-9a-fA-F]+$`)
+	rxUUID        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	rxAlpha       = regexp.MustCompile(`^\d*\.?\d+$`)
 )

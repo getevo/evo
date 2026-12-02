@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"github.com/getevo/evo/v2/lib/db"
@@ -141,15 +142,12 @@ var (
 	e164Regex       = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
 	btcAddressRegex = regexp.MustCompile(`^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,39}$`)
 	ethAddressRegex = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
-	hexRegex        = regexp.MustCompile(`^[0-9a-fA-F]+$`)
-	uuidRegex       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	latinRegex      = regexp.MustCompile(`^\p{L}*$`)
 	textRegex       = regexp.MustCompile(`(?m)</?(\w).*\\?>`)
 	digitRegex      = regexp.MustCompile(`^[0-9]+$`)
 	domainRegex     = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`)
 	nameRegex       = regexp.MustCompile(`^[\p{L} .'\-]+$`)
 	ibanRegex       = regexp.MustCompile(`^[A-Z]{2}\d{2}[A-Z0-9]{1,30}$`)
-	alphaRegex      = regexp.MustCompile(`^\d*\.?\d+$`)
 	intRegexes      = map[string]*regexp.Regexp{
 		"":  regexp.MustCompile(`^[+-]?[0-9]+$`),
 		"+": regexp.MustCompile(`^\+?[0-9]+$`),
@@ -201,9 +199,7 @@ func ip6Validator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	// net.ParseIP returns 16 bytes for IPv4 too, so the textual form decides:
-	// IPv6 always contains ':' and IPv4 never does.
-	if net.ParseIP(v) == nil || !strings.Contains(v, ":") {
+	if !is.IPv6(v) {
 		return fmt.Errorf("value must be valid IPv6 address")
 	}
 	return nil
@@ -214,8 +210,7 @@ func ip4Validator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	// Reject IPv6 forms, including IPv4-mapped ones like ::ffff:1.2.3.4.
-	if net.ParseIP(v) == nil || strings.Contains(v, ":") {
+	if !is.IPv4(v) {
 		return fmt.Errorf("value must be valid IPv4 address")
 	}
 	return nil
@@ -319,85 +314,10 @@ func cronValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	if !isCron(v) {
+	if !is.Cron(v) {
 		return fmt.Errorf("value must be a valid CRON format")
 	}
 	return nil
-}
-
-type cronField struct {
-	min, max int
-	names    map[string]int
-}
-
-var cronMacros = map[string]bool{
-	"@yearly": true, "@annually": true, "@monthly": true, "@weekly": true,
-	"@daily": true, "@midnight": true, "@hourly": true,
-}
-
-var cronFields = []cronField{
-	{0, 59, nil}, // minute
-	{0, 23, nil}, // hour
-	{1, 31, nil}, // day of month
-	{1, 12, map[string]int{"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-		"JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}}, // month
-	{0, 7, map[string]int{"SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6}}, // day of week (0 and 7 = Sunday)
-}
-
-// isCron validates a standard 5-field cron expression: each field is a comma
-// list of "*", N or N-M, optionally followed by /STEP; month and weekday names
-// are accepted. The common @-descriptors (@daily, ...) are accepted too.
-func isCron(s string) bool {
-	s = strings.TrimSpace(s)
-	if cronMacros[strings.ToLower(s)] {
-		return true
-	}
-	parts := strings.Fields(s)
-	if len(parts) != len(cronFields) {
-		return false
-	}
-	for i, part := range parts {
-		for _, item := range strings.Split(part, ",") {
-			if !cronItem(item, cronFields[i]) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func cronItem(item string, f cronField) bool {
-	rng, step, hasStep := strings.Cut(item, "/")
-	if hasStep {
-		n, err := strconv.Atoi(step)
-		if err != nil || n < 1 {
-			return false
-		}
-	}
-	if rng == "*" {
-		return true
-	}
-	lo, hi, isRange := strings.Cut(rng, "-")
-	a, ok := cronValue(lo, f)
-	if !ok {
-		return false
-	}
-	if !isRange {
-		return true
-	}
-	b, ok := cronValue(hi, f)
-	return ok && a <= b
-}
-
-func cronValue(s string, f cronField) (int, bool) {
-	if n, ok := f.names[strings.ToUpper(s)]; ok {
-		return n, true
-	}
-	if s == "" || strings.Trim(s, "0123456789") != "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n >= f.min && n <= f.max
 }
 
 func _BTCAddressValidator(match []string, value *generic.Value) error {
@@ -449,8 +369,7 @@ func _HEXValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	// is.Hexadecimal uses ParseInt, which overflows on long strings and accepts a sign.
-	if !hexRegex.MatchString(v) {
+	if !is.Hexadecimal(v) {
 		return fmt.Errorf("value must be a valid HEX string")
 	}
 	return nil
@@ -472,52 +391,10 @@ func _RGBColorValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	parts, ok := colorArgs(v, "rgb", 3)
-	if !ok || !rgbChannels(parts) {
+	if !is.RGBColor(v) {
 		return fmt.Errorf("value must be RGB color")
 	}
 	return nil
-}
-
-// colorArgs splits "fn(a, b, c)" into its n trimmed arguments.
-func colorArgs(s, fn string, n int) ([]string, bool) {
-	if !strings.HasPrefix(s, fn+"(") || !strings.HasSuffix(s, ")") {
-		return nil, false
-	}
-	parts := strings.Split(s[len(fn)+1:len(s)-1], ",")
-	if len(parts) != n {
-		return nil, false
-	}
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	return parts, true
-}
-
-// rgbChannels checks that each part is an integer 0-255 without leading zeros.
-func rgbChannels(parts []string) bool {
-	for _, p := range parts {
-		if p == "" || strings.Trim(p, "0123456789") != "" || (len(p) > 1 && p[0] == '0') {
-			return false
-		}
-		if i, err := strconv.Atoi(p); err != nil || i > 255 {
-			return false
-		}
-	}
-	return true
-}
-
-// rgbAlpha checks an alpha value: a number 0-1 or a percentage 0%-100%.
-func rgbAlpha(p string) bool {
-	limit := 1.0
-	if strings.HasSuffix(p, "%") {
-		p, limit = p[:len(p)-1], 100
-	}
-	if !alphaRegex.MatchString(p) {
-		return false
-	}
-	f, err := strconv.ParseFloat(p, 64)
-	return err == nil && f <= limit
 }
 
 func _RGBAColorValidator(match []string, value *generic.Value) error {
@@ -525,8 +402,7 @@ func _RGBAColorValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	parts, ok := colorArgs(v, "rgba", 4)
-	if !ok || !rgbChannels(parts[:3]) || !rgbAlpha(parts[3]) {
+	if !is.RGBAColor(v) {
 		return fmt.Errorf("value must be RGBA color")
 	}
 	return nil
@@ -559,8 +435,7 @@ func uuidValidator(match []string, value *generic.Value) error {
 	if v == "" || v == "<nil>" {
 		return nil
 	}
-	// is.UUID only accepts lowercase hex; UUIDs are case-insensitive (RFC 9562).
-	if !uuidRegex.MatchString(v) {
+	if !is.UUID(v) {
 		return fmt.Errorf("value must be valid uuid")
 	}
 	return nil
@@ -1294,7 +1169,7 @@ func confirmedValidator(match []string, value *generic.Value, stmt *gorm.Stateme
 	originalValue, _ := field.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 	confirmValue, _ := confirmField.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 
-	if originalValue != confirmValue {
+	if !reflect.DeepEqual(derefValue(originalValue), derefValue(confirmValue)) {
 		return fmt.Errorf("confirmation does not match")
 	}
 	return nil
@@ -1309,7 +1184,7 @@ func sameValidator(match []string, value *generic.Value, stmt *gorm.Statement, f
 	thisValue, _ := field.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 	otherValue, _ := otherField.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 
-	if thisValue != otherValue {
+	if !reflect.DeepEqual(derefValue(thisValue), derefValue(otherValue)) {
 		return fmt.Errorf("must be same as %s", match[1])
 	}
 	return nil
@@ -1324,7 +1199,7 @@ func differentValidator(match []string, value *generic.Value, stmt *gorm.Stateme
 	thisValue, _ := field.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 	otherValue, _ := otherField.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
 
-	if thisValue == otherValue {
+	if reflect.DeepEqual(derefValue(thisValue), derefValue(otherValue)) {
 		return fmt.Errorf("must be different from %s", match[1])
 	}
 	return nil
@@ -1352,27 +1227,109 @@ func compareFields(value *generic.Value, stmt *gorm.Statement, field *schema.Fie
 		return fmt.Errorf("field %s not found", otherFieldName)
 	}
 
-	thisVal := value.Float64()
 	otherValue, _ := otherField.ValueOf(context.Background(), reflect.ValueOf(stmt.Model))
-	otherVal := reflect.ValueOf(otherValue).Float()
+	a, b := derefValue(value.Input), derefValue(otherValue)
+	if a == nil || b == nil {
+		return nil // nothing to compare against
+	}
+	c, ok := compareNumbers(reflect.ValueOf(a), reflect.ValueOf(b))
+	if !ok {
+		return fmt.Errorf("cannot compare with %s", otherFieldName)
+	}
 
 	switch operator {
 	case ">":
-		if thisVal <= otherVal {
+		if c <= 0 {
 			return fmt.Errorf("must be greater than %s", otherFieldName)
 		}
 	case ">=":
-		if thisVal < otherVal {
+		if c < 0 {
 			return fmt.Errorf("must be greater than or equal to %s", otherFieldName)
 		}
 	case "<":
-		if thisVal >= otherVal {
+		if c >= 0 {
 			return fmt.Errorf("must be less than %s", otherFieldName)
 		}
 	case "<=":
-		if thisVal > otherVal {
+		if c > 0 {
 			return fmt.Errorf("must be less than or equal to %s", otherFieldName)
 		}
 	}
 	return nil
+}
+
+// derefValue follows pointers and returns the pointed-to value, or nil for a nil pointer.
+func derefValue(v any) any {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return nil
+	}
+	return rv.Interface()
+}
+
+// compareNumbers compares two numeric values of any int/uint/float kind (numeric
+// strings are parsed as floats). It returns -1, 0 or 1, and false if either side
+// is not a number.
+func compareNumbers(a, b reflect.Value) (int, bool) {
+	switch {
+	case isIntKind(a) && isIntKind(b):
+		return cmp.Compare(a.Int(), b.Int()), true
+	case isUintKind(a) && isUintKind(b):
+		return cmp.Compare(a.Uint(), b.Uint()), true
+	case isIntKind(a) && isUintKind(b):
+		if a.Int() < 0 {
+			return -1, true
+		}
+		return cmp.Compare(uint64(a.Int()), b.Uint()), true
+	case isUintKind(a) && isIntKind(b):
+		c, ok := compareNumbers(b, a)
+		return -c, ok
+	}
+	x, ok1 := floatOf(a)
+	y, ok2 := floatOf(b)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return cmp.Compare(x, y), true
+}
+
+func isIntKind(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return true
+	}
+	return false
+}
+
+func isUintKind(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	}
+	return false
+}
+
+func floatOf(v reflect.Value) (float64, bool) {
+	switch {
+	case isIntKind(v):
+		return float64(v.Int()), true
+	case isUintKind(v):
+		return float64(v.Uint()), true
+	case v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64:
+		return v.Float(), !math.IsNaN(v.Float())
+	case v.Kind() == reflect.String:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v.String()), 64)
+		return f, err == nil && !math.IsNaN(f)
+	case v.CanInterface():
+		// e.g. decimal.Decimal: compare by its printed form, as generic.Value.Float did
+		f, err := strconv.ParseFloat(fmt.Sprint(v.Interface()), 64)
+		return f, err == nil && !math.IsNaN(f)
+	}
+	return 0, false
 }

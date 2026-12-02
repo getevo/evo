@@ -157,10 +157,10 @@ func UTFDigit(s string) bool {
 	return true
 }
 
-// Hexadecimal check if the string is a hexadecimal number.
+// Hexadecimal check if the string is a hexadecimal number (digits only, no sign
+// or 0x prefix, any length).
 func Hexadecimal(str string) bool {
-	_, err := strconv.ParseInt(str, 16, 0)
-	return err == nil
+	return rxHexadecimal.MatchString(str)
 }
 
 // HexColor check if the string is a hexadecimal color.
@@ -188,56 +188,56 @@ func HexColor(str string) bool {
 
 // RGBColor check if the string is a valid RGB color in form rgb(RRR, GGG, BBB).
 func RGBColor(str string) bool {
-	if str == "" || len(str) < 10 {
-		return false
+	parts, ok := colorArgs(str, "rgb", 3)
+	return ok && rgbChannels(parts)
+}
+
+// RGBAColor check if the string is a valid RGBA color in form rgba(RRR, GGG, BBB, ALPHA),
+// where ALPHA is a number 0-1 or a percentage 0%-100%.
+func RGBAColor(str string) bool {
+	parts, ok := colorArgs(str, "rgba", 4)
+	return ok && rgbChannels(parts[:3]) && rgbAlpha(parts[3])
+}
+
+// colorArgs splits "fn(a, b, c)" into its n trimmed arguments.
+func colorArgs(s, fn string, n int) ([]string, bool) {
+	if !strings.HasPrefix(s, fn+"(") || !strings.HasSuffix(s, ")") {
+		return nil, false
 	}
-
-	if str[0:4] != "rgb(" || str[len(str)-1] != ')' {
-		return false
+	parts := strings.Split(s[len(fn)+1:len(s)-1], ",")
+	if len(parts) != n {
+		return nil, false
 	}
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, true
+}
 
-	str = str[4 : len(str)-1]
-	str = strings.TrimSpace(str)
-
-	for _, p := range strings.Split(str, ",") {
-		if len(p) > 1 && p[0] == '0' {
+// rgbChannels checks that each part is an integer 0-255 without leading zeros.
+func rgbChannels(parts []string) bool {
+	for _, p := range parts {
+		if p == "" || strings.Trim(p, "0123456789") != "" || (len(p) > 1 && p[0] == '0') {
 			return false
 		}
-
-		p = strings.TrimSpace(p)
-		if i, e := strconv.Atoi(p); (255 < i || i < 0) || e != nil {
+		if i, err := strconv.Atoi(p); err != nil || i > 255 {
 			return false
 		}
 	}
-
 	return true
 }
 
-// RGBAColor check if the string is a valid RGBA color in form rgb(RRR, GGG, BBB,ALPHA).
-func RGBAColor(str string) bool {
-	if str == "" || len(str) < 10 {
+// rgbAlpha checks an alpha value: a number 0-1 or a percentage 0%-100%.
+func rgbAlpha(p string) bool {
+	limit := 1.0
+	if strings.HasSuffix(p, "%") {
+		p, limit = p[:len(p)-1], 100
+	}
+	if !rxAlpha.MatchString(p) {
 		return false
 	}
-
-	if str[0:5] != "rgba(" || str[len(str)-1] != ')' {
-		return false
-	}
-
-	str = str[5 : len(str)-1]
-	str = strings.TrimSpace(str)
-
-	for _, p := range strings.Split(str, ",") {
-		if len(p) > 1 && p[0] == '0' {
-			return false
-		}
-
-		p = strings.TrimSpace(p)
-		if i, e := strconv.Atoi(p); (255 < i || i < 0) || e != nil {
-			return false
-		}
-	}
-
-	return true
+	f, err := strconv.ParseFloat(p, 64)
+	return err == nil && f <= limit
 }
 
 // LowerCase check if the string is lowercase. Empty string is valid.
@@ -286,36 +286,19 @@ func UUIDv3(str string) bool {
 func UUIDv4(str string) bool {
 	return UUID(str) &&
 		str[14] == '4' &&
-		(str[19] == '8' || str[19] == '9' || str[19] == 'a' || str[19] == 'b')
+		strings.ContainsRune("89abAB", rune(str[19]))
 }
 
 // UUIDv5 check if the string is a UUID version 5.
 func UUIDv5(str string) bool {
 	return UUID(str) &&
 		str[14] == '5' &&
-		(str[19] == '8' || str[19] == '9' || str[19] == 'a' || str[19] == 'b')
+		strings.ContainsRune("89abAB", rune(str[19]))
 }
 
-// UUID check if the string is a UUID (version 3, 4 or 5).
+// UUID check if the string is a UUID. Hex digits are case-insensitive (RFC 9562).
 func UUID(str string) bool {
-	if len(str) != 36 {
-		return false
-	}
-
-	for i, c := range str {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-			continue
-		}
-
-		if ('f' < c || c < 'a') && ('9' < c || c < '0') {
-			return false
-		}
-	}
-
-	return true
+	return rxUUID.MatchString(str)
 }
 
 // CreditCard check if the string is a credit card.
@@ -489,7 +472,7 @@ func FilePath(str string) (bool, int) {
 // DataURI checks if a string is base64 encoded data URI such as an image
 func DataURI(str string) bool {
 	dataURI := strings.Split(str, ",")
-	if !rxDataURI.MatchString(dataURI[0]) {
+	if len(dataURI) != 2 || !rxDataURI.MatchString(dataURI[0]) {
 		return false
 	}
 	return Base64(dataURI[1])
@@ -547,10 +530,10 @@ func Port(str string) bool {
 	return false
 }
 
-// IPv4 check if the string is an IP version 4.
+// IPv4 check if the string is an IP version 4. IPv6 forms, including
+// IPv4-mapped ones like ::ffff:1.2.3.4, are rejected.
 func IPv4(str string) bool {
-	ip := net.ParseIP(str)
-	return ip != nil && strings.Contains(str, ".")
+	return net.ParseIP(str) != nil && !strings.Contains(str, ":")
 }
 
 // IPv6 check if the string is an IP version 6.
@@ -598,7 +581,7 @@ func Latitude(str string) bool {
 		return false
 	}
 
-	if 90.0 < f || f < -90.0 {
+	if math.IsNaN(f) || 90.0 < f || f < -90.0 {
 		return false
 	}
 
@@ -616,7 +599,7 @@ func Longitude(str string) bool {
 		return false
 	}
 
-	if 180.0 < f || f < -180.0 {
+	if math.IsNaN(f) || 180.0 < f || f < -180.0 {
 		return false
 	}
 
@@ -672,42 +655,79 @@ func toInt(str string) (int64, error) {
 	return res, err
 }
 
+type cronField struct {
+	min, max int
+	names    map[string]int
+}
+
+var cronMacros = map[string]bool{
+	"@yearly": true, "@annually": true, "@monthly": true, "@weekly": true,
+	"@daily": true, "@midnight": true, "@hourly": true,
+}
+
+var cronFields = []cronField{
+	{0, 59, nil}, // minute
+	{0, 23, nil}, // hour
+	{1, 31, nil}, // day of month
+	{1, 12, map[string]int{"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+		"JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}}, // month
+	{0, 7, map[string]int{"SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6}}, // day of week (0 and 7 = Sunday)
+}
+
+// Cron validates a standard 5-field cron expression: each field is a comma
+// list of "*", N or N-M, optionally followed by /STEP; month and weekday names
+// are accepted. The common @-descriptors (@daily, ...) are accepted too.
 func Cron(str string) bool {
+	str = strings.TrimSpace(str)
+	if cronMacros[strings.ToLower(str)] {
+		return true
+	}
 	parts := strings.Fields(str)
-	if len(parts) != 5 {
+	if len(parts) != len(cronFields) {
 		return false
 	}
-
-	// Define validation rules for each field:
-	// position: range or '*' allowed
-	ranges := []struct {
-		min, max int
-	}{
-		{0, 59}, // minute
-		{0, 23}, // hour
-		{1, 31}, // day-of-month
-		{1, 12}, // month
-		{0, 6},  // day-of-week
-	}
-
-	for i, field := range parts {
-		if field == "*" {
-			continue // wildcard is allowed in any field
-		}
-
-		val, err := strconv.Atoi(field)
-		if err != nil {
-			// Not an integer
-			return false
-		}
-
-		// Check range
-		if val < ranges[i].min || val > ranges[i].max {
-			return false
+	for i, part := range parts {
+		for _, item := range strings.Split(part, ",") {
+			if !cronItem(item, cronFields[i]) {
+				return false
+			}
 		}
 	}
-
 	return true
+}
+
+func cronItem(item string, f cronField) bool {
+	rng, step, hasStep := strings.Cut(item, "/")
+	if hasStep {
+		n, err := strconv.Atoi(step)
+		if err != nil || n < 1 {
+			return false
+		}
+	}
+	if rng == "*" {
+		return true
+	}
+	lo, hi, isRange := strings.Cut(rng, "-")
+	a, ok := cronValue(lo, f)
+	if !ok {
+		return false
+	}
+	if !isRange {
+		return true
+	}
+	b, ok := cronValue(hi, f)
+	return ok && a <= b
+}
+
+func cronValue(s string, f cronField) (int, bool) {
+	if n, ok := f.names[strings.ToUpper(s)]; ok {
+		return n, true
+	}
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= f.min && n <= f.max
 }
 
 // SafeHTML checks if the given HTML is "safe" by ensuring that it doesn't contain
@@ -737,7 +757,7 @@ func SafeHTML(input string) bool {
 
 	// Check for event handler attributes like onload, onclick, etc.
 	// This regex looks for on* attributes (e.g. onerror=, onclick=) followed by '='.
-	eventHandlerPattern := regexp.MustCompile(`on\w+=`)
+	eventHandlerPattern := regexp.MustCompile(`\bon\w+\s*=`)
 
 	if eventHandlerPattern.MatchString(content) {
 		return false
