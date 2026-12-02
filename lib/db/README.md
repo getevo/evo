@@ -442,6 +442,6 @@ Database:
 
 ## See Also
 
-- [Schema Package](./schema/README.md) - Database schema and migrations
+- [Database Migration](../../docs/migration.md) - Database schema and migrations
 - [Settings Package](../settings/README.md) - Configuration management
 - [GORM Documentation](https://gorm.io/docs/) - GORM ORM documentation

@@ -1,374 +1,416 @@
 # CURL
-An uncomplicated HTTP request-handling library designed with the purpose of providing a user-friendly wrapper for the native GoLang HTTP client.
-## Usage
 
-To use this package, import it in your Go code:
+`curl` is a simple HTTP client on top of Go's `net/http`. You make a request with one call and pass options in any order. The library finds each option by its type.
+
 ```go
 import "github.com/getevo/evo/v2/lib/curl"
-```
 
-
-### Examples:
-
-
-- [Simple Request ](#simple-request)
-- [Custom Method Request ](#custom-method-request)
-- [Get Response Body ](#get-response-body)
-- [Simple Post Request with Response Parser ](#simple-post-request-with-response-parser)
-- [Debug Single Request ](#debug-single-request)
-- [Debug All Requests ](#debug-all-requests)
-- [Set Object as JSON Body ](#set-object-as-json-body)
-- [Set Object as XML Body ](#set-object-as-xml-body)
-- [Set RAW Body ](#set-raw-body)
-- [Set Form Value ](#set-form-value)
-- [Set Query String Value ](#set-query-string-value)
-- [Set Cache on Results ](#set-cache-on-results)
-- [Set Header ](#set-header)
-- [Force Headers ](#force-headers)
-- [Set Header from Struct ](#set-header-from-struct)
-- [Request with Context ](#request-with-context)
-- [Request with Custom HTTP Client ](#request-with-custom-http-client)
-- [Timeout ](#timeout)
-- [BasicAuth ](#basicauth)
-- [Download Progress ](#download-progress)
-- [Upload File ](#upload-file)
-- [Request Cost ](#request-cost)
-- [Access to Underlay http.Request and http.Response ](#access-to-underlay-httprequest-and-httpresponse)
-
----
-#### Simple Request
-This Go code performs an HTTP GET request retrieve the client's public IP address in JSON format. If there's an error during the request, it panics. Otherwise, it prints the server's response (the IP address in JSON) to the console.
-
-**Supported Methods**
-- **GET**
-- **POST**
-- **PUT**
-- **PATCH**
-- **DELETE**
-- **HEAD**
-- **OPTIONS**
-```go
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.String())
-```
-
----
-#### Custom Method Request
-This Go code performs an HTTP with custom method request to retrieve the client's public IP address in JSON format. If there's an error during the request, it panics. Otherwise, it prints the server's response (the IP address in JSON) to the console.
-```go
-    var resp, err = curl.Do("GET","https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.String())
-```
----
-### Get Response Body
-You may get response body using one of ToString, String, ToBytes, Bytes functions.
-```go
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.ToString()) // return response as string
-    fmt.Println(resp.String()) // return response as string
-    fmt.Println(resp.ToBytes()) // return response as []bytes
-    fmt.Println(resp.Bytes()) // return response as []bytes
-```
----
-#### Simple Post Request with response parser
-This code retrieves the public IP address of the client from the specified API, parses it into a Go struct.
-##### Parsers:
-- **ToJSON**
-- **ToXML**
-```go
-    var result struct{
-	    IP string `json:"ip"`
-    }
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    err := resp.ToJSON(&result)
-    if err != nil {
-        panic(err)
-    }
-	evo.Dump(result)
-```
----
-
-#### Debug Single Request
-This Go code sends an HTTP GET request to retrieve the client's public IP address in JSON format. If there's an error during the request, it panics. Otherwise, it prints the server's response, including headers and content, to the console.
-```go
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
-
----
-#### Debug All Requests
-In this Go code, curl.Debug is set to true, which enables debug mode for all subsequent curl library calls. This means that additional debug information, such as request and response details, will be displayed while making HTTP requests.
-```go
-    curl.Debug = true
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-```
-
----
-#### Set object as json body
-This Go code takes a predefined struct, converts it into a JSON format, and then uses it as the request body in an HTTP POST call to a specified URL.
-```go
-    var data = struct{
-	    Param1 string
-		Param2 int
-    }{
-	    Param1:"Hello World",
-		Param2: 100
-    }
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.BodyJSON(data))
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
-
----
-#### Set object as XML body
-This Go code takes a predefined struct, converts it into XML format, and then uses it as the request body in an HTTP POST call to a specified URL.
-```go
-    var data = struct{
-	    Param1 string
-		Param2 int
-    }{
-	    Param1:"Hello World",
-		Param2: 100
-    }
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.BodyXML(data))
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
-
----
-#### Set RAW body
-This Go code sends an HTTP POST request with a raw request body containing the text "hello world!". curl.BodyRaw accepts string, []byte, io.Reader, io.ReadCloser.
-```go
-    //curl.BodyRaw accepts string, []byte, io.Reader, io.ReadCloser
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.BodyRaw("hello world!"))
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Set Form Value
-This Go code makes an HTTP POST request and includes two parameters in the request body: "param1" with the value "hello world" and "param2" with the value "100".
-```go
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.Param{
-        "param1":"hello world",
-        "param2":"100"
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
-
----
-#### Set Query String Value
-This Go code sends an HTTP GET request to "https://postman-echo.com/get" with query parameters "param1" and "param2" set to "hello world" and "100," respectively.
-```go
-    var resp, err = curl.Get("https://postman-echo.com/get",curl.QueryParam{
-        "param1":"hello world",
-        "param2":"100"
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Set cache on results
-Enabling caching in the Curl library allows it to store previous responses for specific URLs and methods for a limited duration. When the same request is made again, the library will retrieve and return the cached response.
-```go
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.BodyRaw(time.Now().String()),curl.Cache{Duration: 10 * time.Second})
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.String())
-```
-
----
-#### Set Header
-This Go code sends an HTTP POST request with a custom user-agent header "CURL/GO".
-
-#### Accepts:
--  **curl.Header**
-- **http.Header**
-```go
-    // alternatively http.Header is allowed
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.Header{
-	    "X-User-Agent":"CURL/GO"
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Force Headers
-This Go code force headers on request.
-```go
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.ReservedHeader{
-	    "User-Agent":"CURL/GO",
-		"Content-Type":"text/html"
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Set Header from Struct
-This Go code snippet demonstrates how to use the curl library to make an HTTP POST request to the "https://postman-echo.com/post" URL with a custom user-agent header.
-```go
-    var data = struct{
-        Param1 string
-     Param2 int
-    }{
-        Param1:"Hello World",
-        Param2: 100
-    }
-    var resp, err = curl.Post("https://postman-echo.com/post",curl.HeaderFromStruct(data))
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Request with context
-This Go code demonstrates how to use a context with curl library package to manage the execution of the HTTP request.
-```go
-    // Create a context with a timeout of 5 seconds
-    ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-    defer cancel() // Ensure the context is canceled when done
-    var resp, err = curl.Post("https://postman-echo.com/post",ctx)
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Request with custom http client
-This Go code creates a custom HTTP client with specific settings, including a 10-second timeout for HTTP requests, maintaining up to 10 idle connections, a 30-second idle connection timeout, enabling HTTP keep-alives, and a 5-second TLS handshake timeout.
-```go
-    client := &http.Client{
-        Timeout: 10 * time.Second, // Set a timeout for HTTP requests
-        Transport: &http.Transport{
-            MaxIdleConns:        10, // Maximum idle connections to keep alive
-            IdleConnTimeout:     30 * time.Second, // Idle connection timeout
-            DisableKeepAlives:   false, // Enable HTTP keep-alives
-            TLSHandshakeTimeout: 5 * time.Second, // TLS handshake timeout
-        },
-    }
-    var resp, err = curl.Post("https://postman-echo.com/post",client)
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### Timeout
-This Go code sends an HTTP GET request with 1 second timeout.
-```go
-    var resp, err = curl.Get("https://speed.hetzner.de/10GB.bin",1*time.Duration)
-    if err != nil {
+resp, err := curl.Get("https://api.ipify.org?format=json")
+if err != nil {
     panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
----
-#### BasicAuth
-This Go code sends an HTTP POST request with basic authentication credentials.
-```go
-    var resp, err = curl.Get("http://httpbin.org/basic-auth/user/passwd",curl.BasicAuth{Username:"user",Password:"passwd"})
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
+}
+fmt.Println(resp.String())
 ```
 
----
-#### Download Progress
-This Go code defines a custom download progress function that prints the current and total bytes downloaded and the download progress percentage. It then uses the curl library to download a 10GB file from "https://speed.hetzner.de/10GB.bin," displaying the progress using the custom function.
+## Contents
 
-```go
-    var progress curl.DownloadProgress = func(current, total int64) {
-        fmt.Println(current, "of", total, (float64(current)/float64(total))*100, "%")
-    }
-
-    var resp, err = curl.Get("https://speed.hetzner.de/1GB.bin", progress)
-    if err != nil {
-        panic(err)
-    }
-    err = resp.ToFile("./1GB.bin")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
-
----
-#### Upload File
-This Go code defines a custom upload progress function that calculates and displays the current and total bytes uploaded and the upload progress percentage.
-```go
-    var progress curl.UploadProgress = func(current, total int64) {
-        fmt.Println(current, "of", total, (float64(current)/float64(total))*100, "%")
-    }
-    file, err := os.Open("./test.jpg")
-    if err != nil {
-        panic(err)
-    }
-    defer file.Close()
-    resp, err := curl.Post("https://postman-echo.com/post", progress, []curl.FileUpload{
-        curl.FileUpload{FieldName: "image", FileName: "./test.jpg", File: file},
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Dump())
-```
+- [Methods](#methods)
+- [Read the response](#read-the-response)
+- [Headers](#headers)
+- [Query string and form values](#query-string-and-form-values)
+- [Request body](#request-body)
+- [Auth](#auth)
+- [Timeout](#timeout)
+- [Retry](#retry)
+- [Cache](#cache)
+- [Context](#context)
+- [Custom HTTP client](#custom-http-client)
+- [Upload files](#upload-files)
+- [Download with progress](#download-with-progress)
+- [OnResponse callbacks](#onresponse-callbacks)
+- [Debug](#debug)
+- [Request cost](#request-cost)
+- [Global settings](#global-settings)
+- [Low level access](#low-level-access)
 
 ---
-#### Request Cost
-Calculates the time spent to run an HTTP request and receive a valid response
-```go
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(resp.Cost().Milliseconds() ,"ms")
-```
 
----
-#### Access to underlay http.Request and http.Response
-These actions can be useful when you need to access lower-level HTTP details in your code, beyond what the curl library provides in its high-level response object.
+## Methods
 
 ```go
-    var resp, err = curl.Get("https://api.ipify.org?format=json")
-    if err != nil {
-        panic(err)
-    }
-    var request *http.Request = resp.Request()
-    var response *http.Response = resp.Response()
+curl.Get(url, options...)
+curl.Post(url, options...)
+curl.Put(url, options...)
+curl.Patch(url, options...)
+curl.Delete(url, options...)
+curl.Head(url, options...)
+curl.Options(url, options...)
+curl.Do("PURGE", url, options...) // any method
 ```
+
+Each one returns `(*curl.Resp, error)`. You get an `error` when the request can't be sent (bad URL, no connection, timeout). A 404 or 500 is not an error. Check `resp.Status()` for that.
+
+You can also make your own client with its own settings:
+
+```go
+c := curl.New()
+c.SetTimeout(10 * time.Second)
+resp, err := c.Get(url)
+```
+
 ---
+
+## Read the response
+
+```go
+resp, err := curl.Get("https://api.ipify.org?format=json")
+
+resp.Status()               // 200
+resp.Header("Content-Type") // one response header
+resp.String()               // body as string
+resp.Bytes()                // body as []byte
+s, err := resp.ToString()   // same, with the read error
+b, err := resp.ToBytes()
+resp.Dot("ip").String()     // read one JSON field (gjson path)
+```
+
+Decode the body into a struct:
+
+```go
+var result struct {
+    IP string `json:"ip"`
+}
+err = resp.ToJSON(&result) // or resp.ToXML(&result)
+```
+
+Save or stream the body:
+
+```go
+err = resp.ToFile("./out.json")
+err = resp.ToWriter(os.Stdout)
+```
+
+---
+
+## Headers
+
+`curl.Header` adds headers. `http.Header` works too.
+
+```go
+resp, err := curl.Get(url, curl.Header{
+    "X-Request-Id": "abc-123",
+})
+```
+
+`curl.ReservedHeader` sets a header and replaces any old value:
+
+```go
+resp, err := curl.Post(url, curl.ReservedHeader{
+    "User-Agent":   "my-app/1.0",
+    "Content-Type": "text/plain",
+})
+```
+
+Build headers from a struct. Fields become header names, using their `json` tags:
+
+```go
+type Meta struct {
+    Client string `json:"X-Client"`
+}
+resp, err := curl.Get(url, curl.HeaderFromStruct(Meta{Client: "web"}))
+```
+
+Set the `Host` header with `curl.Host("example.com")`. Add cookies with `*http.Cookie`, `http.Cookie`, `[]*http.Cookie` or `[]http.Cookie`.
+
+---
+
+## Query string and form values
+
+`curl.QueryParam` always goes into the URL:
+
+```go
+resp, err := curl.Get("https://postman-echo.com/get", curl.QueryParam{
+    "q":    "hello world",
+    "page": 2,
+})
+```
+
+`curl.Param` (and `url.Values`) goes into the URL for GET and HEAD. For other methods it is sent as a form body (`application/x-www-form-urlencoded`):
+
+```go
+resp, err := curl.Post("https://postman-echo.com/post", curl.Param{
+    "name": "Alice",
+    "age":  30,
+})
+```
+
+---
+
+## Request body
+
+JSON. The `Content-Type` is set for you:
+
+```go
+data := struct {
+    Name string
+    Age  int
+}{"Alice", 30}
+
+resp, err := curl.Post("https://postman-echo.com/post", curl.BodyJSON(data))
+```
+
+XML:
+
+```go
+resp, err := curl.Post(url, curl.BodyXML(data))
+```
+
+Raw body. `curl.BodyRaw` takes a `string`, `[]byte` or `io.Reader`:
+
+```go
+resp, err := curl.Post(url, curl.BodyRaw("hello world!"))
+```
+
+You can also pass a `string`, `[]byte`, `bytes.Buffer` or any `io.Reader` directly.
+
+---
+
+## Auth
+
+```go
+resp, err := curl.Get(url, curl.BasicAuth{Username: "user", Password: "pass"})
+resp, err := curl.Get(url, curl.BearerAuth{Token: "eyJhbGci..."})
+```
+
+---
+
+## Timeout
+
+The default client has a 2 minute timeout. Pass a `time.Duration` (or `curl.Timeout`) to change it for one request:
+
+```go
+resp, err := curl.Get("https://example.com/slow", 3*time.Second)
+```
+
+The library copies the client for this request, so the shared client is not changed. The copy keeps the same connection pool, so connections are still reused.
+
+---
+
+## Retry
+
+`curl.Retry(n)` tries again up to `n` times when the connection fails or the server returns 502, 503 or 504. It waits 1s, then 2s, then 4s, and so on.
+
+```go
+resp, err := curl.Get(url, curl.Retry(3))
+```
+
+A timeout (`5*time.Second`) applies to each try, not to the whole call. `Retry(3)` with a 5 second timeout can take about 27 seconds in the worst case. To limit the whole call, use a `context.Context` with a deadline.
+
+A body you passed as a string, `[]byte`, `BodyJSON`, `BodyXML` or form values is sent again on each try. A body from an `io.Reader` (this includes `BodyRaw`) can only be read once, so don't use Retry with it. If you pass a `context.Context` and it is cancelled while waiting, the call stops and returns the context error.
+
+---
+
+## Cache
+
+`curl.Cache` keeps a response in a [memo](../lib/memo/README.md) cache for a while. The next same request gets the stored copy and doesn't go to the network.
+
+```go
+resp, err := curl.Get("https://api.example.com/rates", curl.Cache{Duration: 10 * time.Minute})
+```
+
+Things to know:
+
+- Only GET and HEAD requests are cached. On other methods the option is ignored.
+- The cache key is built from the method, the full URL, and the `Authorization`, `Proxy-Authorization` and `Cookie` headers. These are hashed, so secrets are not stored in plain text, and two users never get each other's response.
+- A cache hit gives you the status code, the headers and the body. `resp.Status()`, `resp.Header()` and `resp.Dump()` all work.
+- By default it uses `memo.DefaultDriver()`. If no driver is set, nothing is cached. To use a different driver, set `Interface`:
+
+```go
+memo.AddDriver(redis.Driver) // connects; do this after evo.Setup()
+resp, err := curl.Get(url, curl.Cache{Duration: time.Minute, Interface: redis.Driver})
+```
+
+Careful: the default memory driver in memo has no serializer, so the first cache write panics. Use Redis, or set a serializer after `evo.Setup()`:
+
+```go
+memo.DefaultDriver().SetSerializer(serializer.JSON)
+```
+
+---
+
+## Context
+
+Pass a `context.Context` to cancel the request or set a deadline:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+
+resp, err := curl.Get(url, ctx)
+```
+
+---
+
+## Custom HTTP client
+
+Pass an `*http.Client` to use it for one request:
+
+```go
+client := &http.Client{
+    Timeout: 10 * time.Second,
+    Transport: &http.Transport{
+        MaxIdleConns:        10,
+        IdleConnTimeout:     30 * time.Second,
+        TLSHandshakeTimeout: 5 * time.Second,
+    },
+}
+resp, err := curl.Get(url, client)
+```
+
+To change the client for all requests, use `curl.SetClient(client)`.
+
+---
+
+## Upload files
+
+`curl.File` takes one or more file paths (glob patterns work) and uploads them as a multipart form. Each file gets the field name `media`.
+
+```go
+resp, err := curl.Post("https://postman-echo.com/post", curl.File("./photos/*.jpg"))
+```
+
+If no file matches, or a file can't be opened, the call returns an error and nothing is sent.
+
+For your own field names, use `curl.FileUpload`:
+
+```go
+f, err := os.Open("./test.jpg")
+if err != nil {
+    panic(err)
+}
+resp, err := curl.Post("https://postman-echo.com/post",
+    curl.FileUpload{FieldName: "image", FileName: "test.jpg", File: f},
+    curl.Param{"title": "My photo"}, // sent as extra form fields
+)
+```
+
+The library closes the files when it's done. Uploads only work with POST and PUT.
+
+Show upload progress:
+
+```go
+var progress curl.UploadProgress = func(current, total int64) {
+    fmt.Printf("%d of %d bytes\n", current, total)
+}
+resp, err := curl.Post(url, curl.File("./big.zip"), progress)
+```
+
+---
+
+## Download with progress
+
+```go
+var progress curl.DownloadProgress = func(current, total int64) {
+    fmt.Printf("%.1f%%\n", float64(current)/float64(total)*100)
+}
+
+resp, err := curl.Get("https://example.com/file.bin", progress)
+if err != nil {
+    panic(err)
+}
+err = resp.ToFile("./file.bin")
+```
+
+Progress is reported every 200ms while `ToFile` writes the file. Change it with `curl.SetProgressInterval(time.Second)`. It only works when the server sends a `Content-Length`.
+
+---
+
+## OnResponse callbacks
+
+Run a function after a response arrives. Handy for logging or metrics.
+
+For one request:
+
+```go
+resp, err := curl.Get(url, curl.OnResponse(func(r *curl.Resp) {
+    log.Info("http call", "url", r.Request().URL.String(), "status", r.Status())
+}))
+```
+
+For every request:
+
+```go
+curl.SetOnResponse(func(r *curl.Resp) {
+    metrics.Count("http_out", r.Status())
+})
+```
+
+Callbacks don't run on a cache hit.
+
+---
+
+## Debug
+
+Print the request and response of one call:
+
+```go
+resp, err := curl.Get(url, curl.Debug)
+```
+
+Or print it yourself:
+
+```go
+fmt.Println(resp.Dump())
+```
+
+Choose what `Dump` shows with flags:
+
+```go
+curl.SetFlags(curl.LreqHead | curl.LrespHead | curl.LrespBody)
+```
+
+Flags: `LreqHead`, `LreqBody`, `LrespHead`, `LrespBody`, `Lcost`, and `LstdFlags` (the first four, the default).
+
+---
+
+## Request cost
+
+`resp.Cost()` tells you how long the request took. It is only measured when the `Lcost` flag is on:
+
+```go
+curl.SetFlags(curl.LstdFlags | curl.Lcost)
+
+resp, err := curl.Get(url)
+fmt.Println(resp.Cost().Milliseconds(), "ms")
+```
+
+---
+
+## Global settings
+
+These change the shared default client:
+
+```go
+curl.SetTimeout(30 * time.Second)
+curl.EnableInsecureTLS(true)   // skip TLS checks (testing only)
+curl.EnableCookie(false)       // turn the cookie jar off
+curl.SetProxyUrl("http://proxy:8080")
+curl.SetJSONEscapeHTML(false)
+curl.SetJSONIndent("", "  ")
+curl.SetXMLIndent("", "  ")
+curl.SetProgressInterval(time.Second)
+curl.SetClient(myClient)
+```
+
+---
+
+## Low level access
+
+```go
+var req *http.Request = resp.Request()
+var res *http.Response = resp.Response()
+```
+
+---
+
 #### [< Table of Contents](https://github.com/getevo/evo#table-of-contents)

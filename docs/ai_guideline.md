@@ -29,7 +29,7 @@ log.Error("error", err)
 
 ## 6. Middleware
 ```go
-evo.Use("/api", func(request *evo.Request) interface{} {  
+evo.Use("/api", func(request *evo.Request) error {
     return request.Next()
 })
 ```
@@ -261,7 +261,7 @@ HTTP:
   Network: ""
   Port: 8080
   Prefork: false
-  ProxyHeader: X-Forwarded-For
+  ProxyHeader: ""
   ReadBufferSize: 10mb
   ReadTimeout: 1s
   ReduceMemoryUsage: false
@@ -271,5 +271,6 @@ HTTP:
   EnablePrintRoutes: false
   WriteBufferSize: 4kb
   WriteTimeout: 5s
+  Recover: true
 ```
 

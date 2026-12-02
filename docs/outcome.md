@@ -1,20 +1,16 @@
-# Outcome — HTTP Response Library
+# Outcome: HTTP Responses
 
-`lib/outcome` provides a fluent, type-safe API for building HTTP responses. It is the standard way to return data from EVO handlers.
-
-## Import
+`lib/outcome` helps you build an HTTP response in one line. You pick a status, add data, and chain extra things like headers or cookies. Then you return it from your handler.
 
 ```go
 import "github.com/getevo/evo/v2/lib/outcome"
 ```
 
-## Basic usage
-
-Return an outcome value from any handler function:
+## A first example
 
 ```go
 evo.Get("/users/:id", func(r *evo.Request) any {
-    user, err := getUserByID(r.Params("id"))
+    user, err := getUserByID(r.Param("id").String())
     if err != nil {
         return outcome.NotFound("user not found")
     }
@@ -22,32 +18,42 @@ evo.Get("/users/:id", func(r *evo.Request) any {
 })
 ```
 
-## Response constructors
+`outcome.OK(user)` sends `200` with the user as JSON. `outcome.NotFound(...)` sends `404` with the text you gave.
 
-### 2xx — Success
+Outcome sends your data as it is. It doesn't wrap it in EVO's `{"success":...,"data":...}` envelope. If you want the envelope, return the plain value instead (see [Web Server](webserver.md)).
 
-| Function | Status | Default body |
+## How the body is built
+
+Every constructor takes one optional value. The type of that value decides the body:
+
+| You pass | Body | Content-Type |
 |---|---|---|
-| `OK(data...)` | 200 | `"OK"` |
-| `Created(data...)` | 201 | `"Created"` |
-| `Accepted(data...)` | 202 | `"Accepted"` |
-| `NoContent(data...)` | 204 | _(empty)_ |
+| nothing | the status text, like `"OK"` or `"Not Found"` | `text/plain` |
+| a `string` | the string | `text/plain` |
+| a `[]byte` | the bytes | `application/octet-stream` |
+| a struct, map, slice or array | JSON | `application/json` |
+| anything else (a number, a bool) | the value printed as text | `text/plain` |
 
 ```go
-// 200 with JSON body
-return outcome.OK(map[string]any{"id": 1, "name": "Alice"})
-
-// 200 plain text
-return outcome.OK("operation complete")
-
-// 201 with created resource
-return outcome.Created(newUser)
-
-// 204 no body
-return outcome.NoContent()
+return outcome.OK()                                  // 200, body "OK"
+return outcome.OK("done")                            // 200, body "done"
+return outcome.OK(map[string]any{"id": 1})           // 200, body {"id":1}
+return outcome.Created(newUser)                      // 201, user as JSON
+return outcome.NoContent()                           // 204, empty body
 ```
 
-### 4xx — Client errors
+## All constructors
+
+Success:
+
+| Function | Status |
+|---|---|
+| `OK(data...)` | 200 |
+| `Created(data...)` | 201 |
+| `Accepted(data...)` | 202 |
+| `NoContent(data...)` | 204 |
+
+Client errors:
 
 | Function | Status |
 |---|---|
@@ -62,17 +68,7 @@ return outcome.NoContent()
 | `TooManyRequests(data...)` | 429 |
 | `UnavailableForLegalReasons(data...)` | 451 |
 
-```go
-return outcome.BadRequest("invalid input")
-return outcome.Unauthorized("token expired")
-return outcome.Forbidden("insufficient permissions")
-return outcome.NotFound(map[string]string{"error": "user not found"})
-return outcome.Conflict("duplicate email")
-return outcome.UnprocessableEntity(validationErrors)
-return outcome.TooManyRequests("slow down")
-```
-
-### 5xx — Server errors
+Server errors:
 
 | Function | Status |
 |---|---|
@@ -80,44 +76,52 @@ return outcome.TooManyRequests("slow down")
 | `ServiceUnavailable(data...)` | 503 |
 | `GatewayTimeout(data...)` | 504 |
 
-```go
-return outcome.InternalServerError("unexpected error")
-return outcome.ServiceUnavailable("maintenance mode")
-return outcome.GatewayTimeout("upstream timed out")
-```
+`UnAuthorized` and `StatusOk` still work, but they're old names. Use `Unauthorized` and `OK`.
 
-### Content type helpers
+## Text, HTML and JSON
 
 ```go
-return outcome.Text("plain text response")     // text/plain
-return outcome.Html("<h1>Hello</h1>")          // text/html
-return outcome.Json(myStruct)                  // application/json
+return outcome.Text("plain text")      // 200, text/plain
+return outcome.Html("<h1>Hello</h1>")  // 200, text/html
+return outcome.Json(myStruct)          // 200, application/json
 ```
 
-### Redirects
+If `Json` can't encode your value, you get a `500` with the error text.
+
+## Redirects
 
 ```go
-return outcome.Redirect("/new-path")                          // 307 Temporary
-return outcome.RedirectTemporary("/new-path")                 // 307
-return outcome.RedirectPermanent("/canonical")                // 301
-return outcome.Redirect("/login", fiber.StatusFound)          // custom code
+return outcome.Redirect("/new-path")                // 307
+return outcome.Redirect("/login", 302)              // your own code
+return outcome.RedirectTemporary("/new-path")       // 307
+return outcome.RedirectPermanent("/canonical")      // 308
 ```
 
-## Builder methods
-
-All constructors return `*Response`. Chain methods to customize:
-
-### `.Status(code int)`
-
-Override the status code:
+Headers and cookies you add to a redirect are sent too:
 
 ```go
-return outcome.OK(data).Status(206) // 206 Partial Content
+return outcome.Redirect("/login").
+    Header("X-Reason", "session-expired").
+    Cookie("session", "", time.Now().Add(-time.Hour)) // clear the cookie
 ```
 
-### `.Header(key, value string)`
+If you build the response by hand and leave the status empty, EVO uses `307`:
 
-Add or replace a response header:
+```go
+return &outcome.Response{RedirectURL: "/next"} // 307, Location: /next
+```
+
+## Chain methods
+
+Every constructor returns `*outcome.Response`. You can chain these methods on it.
+
+### Status
+
+```go
+return outcome.OK(data).Status(206)
+```
+
+### Header
 
 ```go
 return outcome.OK(data).
@@ -125,35 +129,28 @@ return outcome.OK(data).
     Header("X-API-Version", "v2")
 ```
 
-### `.Content(input any)`
+### Content
 
-Replace the response body. Strings and `[]byte` are sent as-is; structs/maps/slices are JSON-encoded.
+Replaces the body. Strings and `[]byte` go out as they are. Numbers and bools are printed as text. Anything else becomes JSON.
 
 ```go
 return outcome.OK().Content(myStruct)
 ```
 
-### `.Cookie(key, value, params...)`
-
-Add a cookie. Complex values (maps, structs, slices) are JSON+base64 encoded.
+### Cookie
 
 ```go
-// Simple string
-return outcome.OK(data).Cookie("session", sessionToken)
-
-// With expiry
-return outcome.OK(data).Cookie("session", token, 24*time.Hour)
-
-// With expiry time
-return outcome.OK(data).Cookie("session", token, time.Now().Add(24*time.Hour))
-
-// Complex value (auto JSON+base64 encoded)
-return outcome.OK(data).Cookie("prefs", userPreferences, 30*24*time.Hour)
+return outcome.OK(data).Cookie("session", token)                  // no expiry
+return outcome.OK(data).Cookie("session", token, 24*time.Hour)    // expires in 24h
+return outcome.OK(data).Cookie("session", token, expiresAt)       // a time.Time
+return outcome.OK(data).Cookie("prefs", prefs, 30*24*time.Hour)   // struct or map: JSON, then base64
 ```
 
-### `.RawCookie(cookie Cookie)`
+The cookie path is `/`.
 
-Add a fully configured cookie:
+### RawCookie
+
+Use it when you need every cookie field:
 
 ```go
 return outcome.OK(data).RawCookie(outcome.Cookie{
@@ -167,51 +164,46 @@ return outcome.OK(data).RawCookie(outcome.Cookie{
 })
 ```
 
-### `.Redirect(to, code...)`
+### Error
 
-Add a redirect (can be chained after setting other properties):
+Adds an error message and sets the status. With no code, the status is `400`.
 
 ```go
-return outcome.OK().Redirect("/dashboard")
-return outcome.OK().Redirect("/dashboard", 302)
+return new(outcome.Response).Error("email is taken", 409) // 409, body "email is taken"
+return new(outcome.Response).Error("bad input")           // 400
 ```
 
-### `.Error(value, code...)`
+The code you pass is the code the client gets. EVO only falls back to `400` when the response has errors and no status at all.
 
-Add an error message and set status (default 400):
+The error text becomes the body only when the body is still empty. So `outcome.OK().Error("x", 422)` sends `422` with the body `"OK"`. Start from `new(outcome.Response)` if you want the message as the body.
 
-```go
-return outcome.OK().Error("validation failed", 422)
-```
-
-### `.SetCacheControl(duration, directives...)`
-
-Set `Cache-Control` header:
+### SetCacheControl
 
 ```go
-// Cache for 1 hour
-return outcome.OK(data).SetCacheControl(time.Hour)
-
-// Public cache with revalidation
+return outcome.OK(data).SetCacheControl(time.Hour)                          // max-age=3600
 return outcome.OK(data).SetCacheControl(5*time.Minute, "public", "must-revalidate")
-
-// No caching
 return outcome.OK(data).SetCacheControl(0, "no-store")
 ```
 
-### `.Filename(name string)`
+### Filename
 
-Set `Content-Disposition: attachment` for file downloads:
+Tells the browser to download the body as a file:
 
 ```go
-return outcome.OK(fileBytes).
+return outcome.OK(pdfBytes).
     Header("Content-Type", "application/pdf").
     Filename("report.pdf")
 ```
 
-### `.ShowInBrowser()`
+The name is made safe for the header. Quotes are escaped and control characters are removed. Names with non-ASCII letters work too. For example, the name `"r\u00e9sum\u00e9.pdf"` (the word resume with accents on both e letters) is sent as:
 
-Set `Content-Disposition: inline` to display in the browser:
+```
+Content-Disposition: attachment; filename*=utf-8''r%C3%A9sum%C3%A9.pdf
+```
+
+### ShowInBrowser
+
+Asks the browser to show the file instead of saving it:
 
 ```go
 return outcome.OK(imageBytes).
@@ -219,21 +211,9 @@ return outcome.OK(imageBytes).
     ShowInBrowser()
 ```
 
-## Handler examples
+## Full handler examples
 
-### JSON API endpoint
-
-```go
-evo.Get("/api/users", func(r *evo.Request) any {
-    var users []User
-    if err := db.Find(&users).Error; err != nil {
-        return outcome.InternalServerError("failed to load users")
-    }
-    return outcome.OK(users)
-})
-```
-
-### Create resource
+### Create a record
 
 ```go
 evo.Post("/api/users", func(r *evo.Request) any {
@@ -253,41 +233,46 @@ evo.Post("/api/users", func(r *evo.Request) any {
 })
 ```
 
-### Authentication
+### Log in
 
 ```go
 evo.Post("/auth/login", func(r *evo.Request) any {
-    token, err := authenticate(r.FormValue("email"), r.FormValue("password"))
+    email := r.FormValue("email").String()
+    password := r.FormValue("password").String()
+    token, err := authenticate(email, password)
     if err != nil {
         return outcome.Unauthorized("invalid credentials")
     }
     return outcome.OK(map[string]string{"token": token}).
-        Cookie("session", token, 24*time.Hour).
-        Header("X-Auth-Token", token)
+        Cookie("session", token, 24*time.Hour)
 })
 ```
 
-### File download
+### Download a file
 
 ```go
 evo.Get("/reports/:id/pdf", func(r *evo.Request) any {
-    data, err := generatePDF(r.Params("id"))
+    id := r.Param("id").String()
+    data, err := generatePDF(id)
     if err != nil {
         return outcome.NotFound("report not found")
     }
     return outcome.OK(data).
         Header("Content-Type", "application/pdf").
-        Filename("report-"+r.Params("id")+".pdf").
+        Filename("report-" + id + ".pdf").
         SetCacheControl(10 * time.Minute)
 })
 ```
 
-### Paginated list
+### A page of results
 
 ```go
 evo.Get("/api/articles", func(r *evo.Request) any {
-    page := r.QueryInt("page", 1)
-    limit := r.QueryInt("limit", 20)
+    page := r.Query("page").Int()
+    if page < 1 {
+        page = 1
+    }
+    limit := 20
 
     var articles []Article
     var total int64
@@ -298,76 +283,41 @@ evo.Get("/api/articles", func(r *evo.Request) any {
         "data":  articles,
         "total": total,
         "page":  page,
-        "limit": limit,
     })
 })
 ```
 
-### Redirect with cookie cleanup
+## Your own response types
+
+Give your type a `GetResponse() outcome.Response` method. Then you can return it from a handler.
 
 ```go
-evo.Post("/auth/logout", func(r *evo.Request) any {
-    return outcome.RedirectTemporary("/login").
-        Cookie("session", "", time.Now().Add(-time.Hour)) // expire cookie
-})
-```
-
-## `HTTPSerializer` interface
-
-Implement `HTTPSerializer` to make your own type returnable from handlers:
-
-```go
-type HTTPSerializer interface {
-    GetResponse() Response
-}
-
-// Example: custom API response wrapper
-type APIResponse struct {
+type APIResult struct {
     Success bool   `json:"success"`
-    Data    any    `json:"data,omitempty"`
     Message string `json:"message,omitempty"`
 }
 
-func (a APIResponse) GetResponse() outcome.Response {
+func (a APIResult) GetResponse() outcome.Response {
     code := 200
     if !a.Success {
         code = 400
     }
-    data, _ := json.Marshal(a)
-    return outcome.Response{
-        StatusCode:  code,
-        ContentType: "application/json",
-        Data:        data,
-    }
+    return outcome.Response{StatusCode: code, Data: a}
 }
 
-// Use in handler
-evo.Get("/api/data", func(r *evo.Request) any {
-    return APIResponse{Success: true, Data: result}
+evo.Get("/api/ping", func(r *evo.Request) any {
+    return APIResult{Success: true, Message: "pong"}
 })
 ```
 
-## `Cookie` type
+You don't need to call `json.Marshal`. When `Data` is a struct or a map, EVO sends it as JSON. If `ContentType` is empty, the header is `application/json`.
 
-```go
-type Cookie struct {
-    Name     string    `json:"name"`
-    Value    string    `json:"value"`
-    Path     string    `json:"path"`
-    Domain   string    `json:"domain"`
-    Expires  time.Time `json:"expires"`
-    Secure   bool      `json:"secure"`
-    HTTPOnly bool      `json:"http_only"`
-    SameSite string    `json:"same_site"`  // Strict | Lax | None
-}
-```
-
-## `Response` struct
+## The Response struct
 
 ```go
 type Response struct {
     ContentType string
-    Data        interface{}       // []byte, string, or any (auto JSON-marshaled)
+    Data        interface{}       // []byte, string, io.Reader, or a value to send as JSON
     StatusCode  int
     Headers     map[string]string
     RedirectURL string
@@ -376,14 +326,31 @@ type Response struct {
 }
 ```
 
-Access raw data:
+If `Data` is an `io.Reader`, EVO streams it.
+
+`GetData()` gives you the body as bytes:
 
 ```go
 resp := outcome.OK(myData)
-bytes := resp.GetData() // []byte
+body := resp.GetData() // []byte
 ```
 
-## See Also
+## The Cookie struct
+
+```go
+type Cookie struct {
+    Name     string
+    Value    string
+    Path     string
+    Domain   string
+    Expires  time.Time
+    Secure   bool
+    HTTPOnly bool
+    SameSite string // "Strict", "Lax" or "None"
+}
+```
+
+## See also
 
 - [Web Server](webserver.md)
 - [Validation](validation.md)

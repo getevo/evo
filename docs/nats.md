@@ -1,78 +1,86 @@
 # NATS Connector
 
-The NATS connector provides two capabilities backed by a single NATS connection:
+The NATS connector (`lib/connectors/nats`) uses one NATS connection for two jobs:
 
-- **Pub/Sub** — implements `pubsub.Interface` for message broadcasting
-- **Key/Value store** — implements `memo/kv.Interface` using JetStream KV
-
----
-
-## Installation
+- Pub/Sub: it implements `pubsub.Interface`, so you can send and receive messages.
+- Key/Value store: it implements `memo.Interface` on top of JetStream KV.
 
 ```go
-import "github.com/getevo/evo/v2/lib/connectors/nats"
+import (
+    "github.com/getevo/evo/v2"
+    "github.com/getevo/evo/v2/lib/connectors/nats"
+    "github.com/getevo/evo/v2/lib/pubsub"
+)
+
+func main() {
+    evo.Setup()
+    pubsub.SetDefaultDriver(nats.Driver)
+
+    pubsub.Subscribe("orders.created", func(topic string, message []byte, driver pubsub.Interface) {
+        var order Order
+        driver.Unmarshal(message, &order)
+    })
+    pubsub.Publish("orders.created", Order{ID: 1})
+
+    evo.Run()
+}
 ```
+
+Add the driver after `evo.Setup()`. `pubsub.SetDefaultDriver`, `pubsub.AddDriver`, `memo.SetDefaultDriver` and `memo.AddDriver` all call `nats.Driver.Register()`, which reads the settings and connects. If the connection fails, the app stops with `log.Fatal`.
 
 ---
 
 ## Configuration
 
-Settings are registered automatically under the `NATS` domain when `Register()` is called.
+All keys are under `NATS`. Put them in `config.yml`:
 
-| Key                    | Type   | Default                    | Description                                                    |
-|------------------------|--------|----------------------------|----------------------------------------------------------------|
-| `NATS.SERVER`          | text   | `nats://127.0.0.1:4222`    | Comma-separated list of NATS server URLs                       |
-| `NATS.MAX_RECONNECT`   | number | `5`                        | Maximum reconnect attempts (`-1` = unlimited)                  |
-| `NATS.RECONNECT_WAIT`  | text   | `2s`                       | Wait duration between reconnect attempts                       |
-| `NATS.CONNECT_TIMEOUT` | text   | `5s`                       | Timeout for the initial connection attempt                     |
-| `NATS.DRAIN_TIMEOUT`   | text   | `30s`                      | Max time to wait for in-flight messages to drain on shutdown   |
-| `NATS.RANDOMIZE`       | bool   | `true`                     | Randomize the server pool on connect                           |
-| `NATS.DEFAULT_BUCKET`  | text   | `default`                  | KV bucket used when no `Bucket()` param is passed              |
+```yaml
+NATS:
+  SERVER: nats://nats1:4222,nats://nats2:4222
+  MAX_RECONNECT: -1
+  RECONNECT_WAIT: 5s
+  CREDENTIALS: /etc/nats/app.creds
+  DEFAULT_BUCKET: myapp
+```
+
+Or use env vars, like `NATS_SERVER=nats://nats1:4222`.
+
+Write the keys with underscores, exactly as shown. `MaxReconnect` would not be found.
+
+| Key | Example | If you leave it out |
+|---|---|---|
+| `NATS.SERVER` | `nats://n1:4222,nats://n2:4222` | `nats://127.0.0.1:4222` |
+| `NATS.MAX_RECONNECT` | `-1` (forever) | 60 (nats.go default) |
+| `NATS.RECONNECT_WAIT` | `5s` | 2s |
+| `NATS.CONNECT_TIMEOUT` | `5s` | 2s |
+| `NATS.DRAIN_TIMEOUT` | `30s` | 30s |
+| `NATS.RANDOMIZE` | `true` | off: servers are tried in the order you wrote them |
+| `NATS.DEFAULT_BUCKET` | `myapp` | `default` |
+
+`MAX_RECONNECT: -1` means "reconnect forever".
 
 ### Authentication
 
-Authentication methods are mutually exclusive. The first non-empty setting wins, in this order:
+Only one method is used. The first one that is set wins, in this order:
 
-| Key                  | Type   | Description                                          |
-|----------------------|--------|------------------------------------------------------|
-| `NATS.CREDENTIALS`   | text   | Path to a `.creds` file (JWT + NKey)                 |
-| `NATS.NKEY_FILE`     | text   | Path to an NKey seed file                            |
-| `NATS.TOKEN`         | text   | Static token                                         |
-| `NATS.USERNAME`      | text   | Username (used together with `NATS.PASSWORD`)        |
-| `NATS.PASSWORD`      | text   | Password                                             |
+| Key | What it is |
+|---|---|
+| `NATS.CREDENTIALS` | Path to a `.creds` file (JWT + NKey) |
+| `NATS.NKEY_FILE` | Path to an NKey seed file |
+| `NATS.TOKEN` | A token |
+| `NATS.USERNAME` + `NATS.PASSWORD` | User and password |
 
 ### TLS
 
-| Key           | Type | Description                              |
-|---------------|------|------------------------------------------|
-| `NATS.TLS_CERT` | text | Path to client TLS certificate (PEM)   |
-| `NATS.TLS_KEY`  | text | Path to client TLS key (PEM)           |
-| `NATS.TLS_CA`   | text | Path to CA certificate for server verification (PEM) |
-
-Example settings file:
-
-```
-NATS.SERVER=nats://nats1:4222,nats://nats2:4222
-NATS.MAX_RECONNECT=-1
-NATS.RECONNECT_WAIT=5s
-NATS.CREDENTIALS=/etc/nats/app.creds
-NATS.DEFAULT_BUCKET=myapp
-```
+| Key | What it is |
+|---|---|
+| `NATS.TLS_CERT` | Client certificate (PEM). Needs `TLS_KEY` too. |
+| `NATS.TLS_KEY` | Client key (PEM) |
+| `NATS.TLS_CA` | CA certificate to check the server (PEM) |
 
 ---
 
 ## Pub/Sub
-
-### Register as the default pub/sub driver
-
-```go
-import (
-    "github.com/getevo/evo/v2/lib/pubsub"
-    natspkg "github.com/getevo/evo/v2/lib/connectors/nats"
-)
-
-pubsub.SetDefaultDriver(natspkg.Driver)
-```
 
 ### Subscribe
 
@@ -80,165 +88,177 @@ pubsub.SetDefaultDriver(natspkg.Driver)
 pubsub.Subscribe("orders.created", func(topic string, message []byte, driver pubsub.Interface) {
     var order Order
     driver.Unmarshal(message, &order)
-    // handle order...
 })
 ```
 
-### Queue subscribe (load-balanced)
+Each message runs each callback in its own goroutine.
 
-Messages are delivered to exactly one member of the queue group.
+### Wildcards
 
-```go
-natspkg.Driver.Subscribe("orders.created", handler, natspkg.Queue("workers"))
-```
-
-### Publish (core NATS — fire and forget)
+NATS wildcards work. `*` matches one token, `>` matches everything after it. The `topic` passed to your callback is the real subject of the message.
 
 ```go
-pubsub.Publish("orders.created", order)
+pubsub.Subscribe("orders.*", func(topic string, message []byte, driver pubsub.Interface) {
+    fmt.Println(topic) // orders.created, orders.paid, ...
+})
 ```
 
-### Publish via JetStream (at-least-once delivery)
+### Queue groups (load balancing)
+
+All members of a queue group share the work. Each message goes to only one of them.
 
 ```go
-natspkg.Driver.Publish("orders.created", order, natspkg.WithJetStream)
+nats.Driver.Subscribe("orders.created", handler, nats.Queue("workers"))
 ```
 
-The server acknowledges receipt. Returns an error if the message is not persisted.
-The subject must match a JetStream stream configured on the server.
-
-### Publish raw bytes
+### Publish
 
 ```go
-pubsub.PublishBytes("orders.created", []byte(`{"id":1}`))
+pubsub.Publish("orders.created", order)                    // value goes through the serializer
+pubsub.PublishBytes("orders.created", []byte(`{"id":1}`))  // bytes are sent as they are
 ```
+
+Core NATS publish is "fire and forget". If nobody is listening, the message is lost.
+
+### Publish with JetStream
+
+```go
+err := nats.Driver.Publish("orders.created", order, nats.WithJetStream)
+```
+
+The server confirms that it stored the message. You get an error if it didn't. The subject must belong to a JetStream stream on the server.
 
 ### Topic prefix
 
-All topics are automatically prefixed with the value set via `SetPrefix`. To bypass the prefix for a single call:
-
 ```go
-natspkg.Driver.Subscribe("internal.topic", handler, natspkg.IgnorePrefix)
-natspkg.Driver.Publish("internal.topic", payload, natspkg.IgnorePrefix)
+nats.Driver.SetPrefix("myapp.") // "orders" becomes "myapp.orders"
 ```
 
-### Change serializer
+Skip the prefix for one call:
 
-The default serializer is JSON. To switch:
+```go
+nats.Driver.Subscribe("system.events", handler, nats.IgnorePrefix)
+nats.Driver.Publish("system.events", payload, nats.IgnorePrefix)
+```
+
+The prefix only applies to pub/sub topics, not to KV keys.
+
+### Change the serializer
+
+JSON is the default. To switch:
 
 ```go
 import "github.com/getevo/evo/v2/lib/serializer"
-natspkg.Driver.SetSerializer(serializer.MsgPack)
+
+nats.Driver.SetSerializer(serializer.Binary)
 ```
 
 ---
 
-## JetStream Key/Value Store
+## JetStream Key/Value store
 
-Buckets are created automatically on first use with default settings. Call
-`CreateBucket` first if you need custom TTL, replication, storage type, or
-key history.
+A bucket is created the first time you use it, with default settings. Call `CreateBucket` first if you need a TTL, replicas or history.
 
-### Set a value
+To pick a bucket, pass a plain string or `kv.Bucket(...)` from `lib/memo/kv`:
 
 ```go
-natspkg.Driver.Set("user:1", userStruct, natspkg.Bucket("my-bucket"))
+import "github.com/getevo/evo/v2/lib/memo/kv"
+
+nats.Driver.Set("user:1", user, kv.Bucket("users"))
+nats.Driver.Set("user:1", user, "users") // same thing
 ```
 
-### Get a value
+Don't use `nats.Bucket(...)` here. The KV methods don't read it, so the value silently goes to the default bucket.
+
+### Set and Get
 
 ```go
-var user User
-ok := natspkg.Driver.Get("user:1", &user, natspkg.Bucket("my-bucket"))
+err := nats.Driver.Set("user:1", user, "users")
+err = nats.Driver.SetRaw("blob:1", []byte("raw"), "users")
+
+var u User
+ok := nats.Driver.Get("user:1", &u, "users")
+raw, ok := nats.Driver.GetRaw("blob:1", "users")
 ```
 
-### Get raw bytes
+### Replace (only if the key exists)
 
 ```go
-raw, ok := natspkg.Driver.GetRaw("user:1", natspkg.Bucket("my-bucket"))
+ok := nats.Driver.Replace("user:1", updatedUser, "users")
 ```
 
-### Delete a key
+It returns `false` and changes nothing if the key isn't there. It uses the key's revision, so it also fails if someone else changed the key at the same moment.
+
+### Delete
 
 ```go
-err := natspkg.Driver.Delete("user:1", natspkg.Bucket("my-bucket"))
-```
-
-### Replace (update only if key exists)
-
-`Replace` returns `false` and makes no change if the key is not already present.
-
-```go
-ok := natspkg.Driver.Replace("user:1", updatedUser, natspkg.Bucket("my-bucket"))
+err := nats.Driver.Delete("user:1", "users")
 ```
 
 ### Default bucket
 
-When no `Bucket()` param is passed, the bucket configured via `NATS.DEFAULT_BUCKET`
-(default: `"default"`) is used:
+With no bucket, the bucket from `NATS.DEFAULT_BUCKET` is used (`default` if unset):
 
 ```go
-natspkg.Driver.Set("session:abc", sessionData) // uses "default" bucket
+nats.Driver.Set("session:abc", sessionData)
 ```
 
-### Create a bucket with custom settings
+### Create a bucket with your own settings
 
 ```go
-import "github.com/nats-io/nats.go"
+import natsgo "github.com/nats-io/nats.go"
 
-err := natspkg.Driver.CreateBucket(&nats.KeyValueConfig{
+err := nats.Driver.CreateBucket(&natsgo.KeyValueConfig{
     Bucket:   "sessions",
-    TTL:      24 * time.Hour,  // stream-level max-age
+    TTL:      24 * time.Hour, // every key in this bucket expires after 24h
     Replicas: 3,
-    History:  5,               // keep last 5 revisions per key
+    History:  5,              // keep the last 5 values per key
 })
 ```
 
-After `CreateBucket` the bucket is cached internally; subsequent `Set`/`Get` calls
-use the pre-created configuration.
+After this, `Set` and `Get` on `sessions` use this bucket.
+
+### As the memo driver
+
+```go
+memo.SetDefaultDriver(nats.Driver)
+memo.Set("k", "v", "sessions")
+```
 
 ---
 
 ## Graceful shutdown
 
-The NATS connector automatically registers a shutdown hook via `evo.OnShutdown`.
-When `evo.Shutdown()` is called (or SIGTERM / SIGINT is received), the connector
-calls `nc.Drain()` before the process exits, ensuring that:
+The connector registers a [shutdown](../lib/shutdown/README.md) hook. When `evo.Shutdown()` runs (or the app gets SIGINT / SIGTERM), it calls `Drain()` on the connection. Drain does two things:
 
-- All pending publish operations are flushed to the server.
-- All active subscriptions finish processing in-flight messages.
+- It sends any messages that are still waiting to go out.
+- It lets active subscriptions finish the messages they already got.
 
-The maximum drain duration is controlled by `NATS.DRAIN_TIMEOUT` (default `30s`).
+`NATS.DRAIN_TIMEOUT` sets how long drain may take. Keep in mind that evo's whole shutdown has 5 seconds before it exits.
 
 ---
 
 ## Raw access
 
-The underlying connection and JetStream context are exported for advanced use cases:
+The connection and the JetStream context are exported:
 
 ```go
-// Use the raw NATS connection (request/reply, object store, etc.)
-msg, err := natspkg.Connection.Request("service.ping", nil, time.Second)
-
-// Use the raw JetStream context
-info, err := natspkg.JS.StreamInfo("MY_STREAM")
+msg, err := nats.Connection.Request("service.ping", nil, time.Second)
+info, err := nats.JS.StreamInfo("MY_STREAM")
 ```
+
+Both are `nil` until `Register()` has run.
 
 ---
 
-## Limitations
+## Limits
 
-The following `memo.Interface` methods are not supported by JetStream KV:
+JetStream KV can't do these `memo.Interface` methods. They return an error, `false` or `0`, and log an error:
 
-| Method                 | Reason                                       |
-|------------------------|----------------------------------------------|
-| `Expire`               | JetStream KV has no per-key TTL              |
-| `GetWithExpiration`    | JetStream KV has no per-key TTL              |
-| `GetRawWithExpiration` | JetStream KV has no per-key TTL              |
-| `Increment`            | Not supported by JetStream KV                |
-| `Decrement`            | Not supported by JetStream KV                |
-| `ItemCount`            | Not supported by this driver                 |
-| `Flush`                | Not supported by this driver                 |
+| Method | Why |
+|---|---|
+| `Expire`, `GetWithExpiration`, `GetRawWithExpiration` | No TTL per key. Use a bucket TTL with `CreateBucket`. |
+| `Increment`, `Decrement` | Not supported |
+| `ItemCount`, `Flush` | Not supported |
 
-> **Tip:** Stream-level expiry (max age for all keys in a bucket) can be set via
-> `CreateBucket` using the `TTL` field of `nats.KeyValueConfig`.
+A `time.Duration` passed to `Set` is ignored.

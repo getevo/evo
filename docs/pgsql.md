@@ -1,17 +1,7 @@
 # PostgreSQL Driver
 
-EVO provides a first-class PostgreSQL driver via `lib/pgsql`. It integrates with GORM and the EVO schema migration system, with full support for schemas, advisory locking, and constraint introspection.
-
-## Installation
-
-```go
-import (
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/pgsql"
-)
-```
-
-## Quick Start
+`lib/pgsql` connects EVO to PostgreSQL through GORM.
+It plugs into EVO's [migration](migration.md), and it supports pgvector columns for embeddings.
 
 ```go
 package main
@@ -29,241 +19,118 @@ func main() {
 }
 ```
 
-## Configuration (`config.yml`)
-
 ```yaml
 Database:
   Enabled: true
-  Type: postgres
-  Server: "localhost:5432"    # host:port
+  Type: postgres               # postgres, postgresql or pgsql
+  Server: "localhost:5432"
   Username: "postgres"
   Password: "secret"
   Database: "myapp"
-  Schema: "public"            # PostgreSQL schema (default: public)
-  SSLMode: "disable"          # disable | require
-  Params: ""                  # extra DSN params appended verbatim
-  Debug: 3                    # 1:silent 2:warn 3:error 4:info
-  MaxOpenConns: "100"
-  MaxIdleConns: "10"
-  ConnMaxLifTime: "1h"
-  SlowQueryThreshold: "500ms"
+  Schema: "public"
+  SSLMode: "disable"
+  Debug: 3
 ```
 
-### SSLMode values
+## Configuration
 
-| Value | Meaning |
-|-------|---------|
-| `disable` (default) | No TLS |
-| `require` or `true` | Require TLS |
-
-### Multi-schema / multi-tenant
-
-Run separate instances (processes) each pointing to a different schema:
-
-```yaml
-# Tenant A
-Database:
-  Schema: "tenant_a"
-
-# Tenant B
-Database:
-  Schema: "tenant_b"
-```
-
-The EVO migration system, DDL generation, and all queries automatically use the configured schema.
-
-## Driver API
-
-### `pgsql.Driver`
-
-Implements `db.Driver`. Pass it to `evo.Setup()`:
-
-```go
-evo.Setup(pgsql.Driver{})
-```
-
-The driver:
-1. Builds the DSN from `DriverConfig`.
-2. Opens a GORM connection using `gorm.io/driver/postgres`.
-3. Registers `PGDialect` for schema-aware DDL and migration.
-
-### `pgsql.RegisterDialect()`
-
-Registers the PostgreSQL dialect without opening a connection. Use this in standalone migration scripts or tests where you manage the connection yourself:
-
-```go
-package main
-
-import (
-    "gorm.io/driver/postgres"
-    "gorm.io/gorm"
-    "github.com/getevo/evo/v2/lib/pgsql"
-    "github.com/getevo/evo/v2/lib/db/schema"
-)
-
-func main() {
-    pgsql.RegisterDialect() // register dialect without opening connection
-
-    db, _ := gorm.Open(postgres.Open("host=localhost user=postgres ..."), &gorm.Config{})
-    schema.UseModels(&MyModel{})
-
-    // Generate migration SQL
-    stmts := pgsql.Driver{}.GetMigrationScript(db)
-    for _, s := range stmts {
-        println(s)
-    }
-}
-```
-
-## PGDialect internals
-
-`PGDialect` implements `schema.Dialect` and provides PostgreSQL-specific behaviour:
-
-| Method | Description |
-|--------|-------------|
-| `Name()` | Returns `"postgres"` |
-| `Quote(name)` | Wraps identifier in double quotes: `"tablename"` |
-| `GetCurrentDatabase(db)` | Runs `SELECT current_database()` |
-| `GetTableVersion(db, database, table)` | Reads version from `pg_class` comment |
-| `SetTableVersionSQL(table, version)` | `COMMENT ON TABLE ... IS '...'` |
-| `GetJoinConstraints(db, database)` | Introspects foreign keys via `pg_constraint` |
-| `GenerateMigration(...)` | Generates full CREATE/ALTER DDL |
-| `AcquireMigrationLock(db)` | `pg_advisory_lock(hashtext(...))` |
-| `ReleaseMigrationLock(db)` | `pg_advisory_unlock(...)` |
-| `BootstrapHistoryTable(db)` | Creates `schema_migration` table if absent |
-
-### Advisory locking
-
-The migration system acquires a PostgreSQL advisory lock before running migrations. This prevents concurrent migration runs in multi-replica deployments:
+The driver builds this DSN:
 
 ```
-SELECT pg_advisory_lock(hashtext('schema_migration_lock'))
--- ... run migrations ...
-SELECT pg_advisory_unlock(hashtext('schema_migration_lock'))
+host=<host> port=<port> user=<Username> password=<Password> dbname=<Database> sslmode=<mode> <Params>
 ```
 
-### Migration history table
+- `Server` is `host:port`. Without a port, it uses `5432`.
+- `SSLMode`: `true`, `require` or `1` means `sslmode=require`. Anything else means `sslmode=disable`.
+- `Params` goes at the end as you wrote it, as `key=value` pairs split by spaces. For example `connect_timeout=5`.
 
-Automatically created on first migration:
+For the other keys (`Debug`, `SlowQueryThreshold`, ...) see [Database](database.md#configuration).
+
+### Schema
+
+`Schema` (default `public`) tells the migrator where to look for your tables. The `CREATE` and `ALTER` statements don't name a schema, so Postgres puts new tables in the first schema of the connection's `search_path`.
+
+So keep the two the same. If you use a schema other than `public`, create it, and set it as the user's search path:
 
 ```sql
-CREATE TABLE IF NOT EXISTS "schema_migration" (
-  "id"               BIGSERIAL PRIMARY KEY,
-  "hash"             CHAR(32)     NOT NULL,
-  "status"           VARCHAR(10)  NOT NULL,
-  "executed_queries" INT          NOT NULL DEFAULT 0,
-  "error_message"    TEXT,
-  "created_at"       TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+CREATE SCHEMA tenant_a;
+ALTER ROLE app_user SET search_path = tenant_a;
 ```
 
-## GORM model example
+```yaml
+Database:
+  Schema: "tenant_a"
+```
+
+If they differ, the migrator looks in one schema while the tables live in another. Every run then thinks the tables are missing.
+
+## Migration
+
+The full guide is in [Database Migration](migration.md). Here is a Postgres example:
 
 ```go
-type User struct {
-    ID        uint      `gorm:"primaryKey"`
-    Name      string    `gorm:"size:255;not null"`
-    Email     string    `gorm:"size:255;uniqueIndex"`
-    CreatedAt time.Time
-    UpdatedAt time.Time
+type Invoice struct {
+    ID        uint      `gorm:"column:id;primaryKey;autoIncrement"`
+    UserID    uint      `gorm:"column:user_id;fk:users"`
+    Number    string    `gorm:"column:number;size:30;uniqueIndex"`
+    Total     float64   `gorm:"column:total;precision:12;scale:2;default:0"`
+    Rate      float64   `gorm:"column:rate;type:double precision"`
+    Status    string    `gorm:"column:status;type:enum('open','paid');default:open"`
+    Note      string    `gorm:"column:note;type:text;fulltext;comment:free text from the customer"`
+    IssuedAt  time.Time `gorm:"column:issued_at;type:timestamp with time zone"`
+    UpdatedAt time.Time `gorm:"column:updated_at;on_update:CURRENT_TIMESTAMP"`
+}
+
+func (App) Register() error {
+    db.UseModel(Invoice{}, User{})
+    return nil
 }
 ```
-
-Register the model and run migrations:
-
-```go
-package main
-
-import (
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/db/schema"
-    "github.com/getevo/evo/v2/lib/pgsql"
-)
-
-func main() {
-    evo.Setup(pgsql.Driver{})
-    schema.UseModels(&User{})
-    evo.Run() // pass --migration-do to execute migrations
-}
-```
-
-Run with migration flag:
 
 ```shell
-./myapp --migration-do          # apply migrations
-./myapp --migration-dry-run     # print SQL without executing
-./myapp --migration-dump        # dump CREATE TABLE DDL
+./myapp --migration-dry-run   # print the SQL
+./myapp --migration-do        # run it
 ```
 
-## Database operations
+What you get:
 
-After `evo.Setup(pgsql.Driver{})` you access the database through the `db` package or `evo.GetDBO()`:
+- `id` is `BIGSERIAL`.
+- `user_id` gets a foreign key to `users.id` with `ON DELETE CASCADE ON UPDATE CASCADE`.
+- `number` gets a unique index.
+- `total` is `numeric(12,2)`. `rate` is `double precision`, and `issued_at` is `timestamp with time zone`.
+- `status` uses a new enum type named `invoices_status_enum`.
+- `note` gets a GIN full-text index named `ft_invoices` and a column comment.
+- `updated_at` gets a trigger that sets it to `CURRENT_TIMESTAMP` on every update.
+- The table comment is set to `0.0.0`. EVO keeps the table version there.
 
-```go
-import (
-    "github.com/getevo/evo/v2/lib/db"
-)
+### Postgres details
 
-// Insert
-user := User{Name: "Alice", Email: "alice@example.com"}
-db.Create(&user)
+- Auto increment columns become `SERIAL` or `BIGSERIAL`.
+- `unsigned` doesn't exist in Postgres. `type:int unsigned` becomes `int`.
+- Long type names are shortened: `character varying(100)` becomes `varchar(100)`, `timestamp with time zone` becomes `timestamptz`.
+- Enum: EVO creates the type `<table>_<column>_enum`. When you add a value to the tag, EVO adds it to the type. It never removes values. The dry run always shows some `DO $$ ... $$` lines for enum columns. They are safe to run again.
+- Full text: all `fulltext` columns share one GIN index, `ft_<table>`, built on `to_tsvector('english', ...)`. A tag like `index:ft_body,class:FULLTEXT` makes a separate GIN index.
+- Unique: the `unique` tag makes an index named `idx_unique_<table>_<column>`.
+- `on_update`: EVO creates a function `update_<table>_<column>_column()` and a trigger `set_<column>_<table>`. The trigger sets the column to `CURRENT_TIMESTAMP` on every update, whatever value you send.
+- `charset` and `collate` tags are ignored, and so are the table engine and charset methods.
+- A new `NOT NULL` column on a table with rows gets a zero value first (`''`, `0`, `false` or `'{}'`), then the default is removed again.
+- Some type changes get a `USING` clause, for example `varchar` to `int` or `boolean`.
+- Indexes not in the model are dropped, but not those whose name starts with `fk_`, and not expression indexes you made by hand.
 
-// Query
-var users []User
-db.Where("name = ?", "Alice").Find(&users)
+### Migration lock
 
-// Update
-db.Model(&user).Update("name", "Alice Smith")
+EVO takes `pg_advisory_lock(hashtext('schema_migration_lock'))` before it migrates. A second copy of your app waits until the first one is done.
 
-// Delete
-db.Delete(&user)
+The lock belongs to one database connection. If the app crashes, Postgres closes that connection and frees the lock. You can't free it from another connection with `pg_advisory_unlock`. If you think it's stuck, look for the session that holds it:
 
-// Raw SQL with PostgreSQL syntax
-var count int64
-db.Raw(`SELECT COUNT(*) FROM "users" WHERE "email" LIKE ?`, "%@example.com").Scan(&count)
+```sql
+SELECT pid, state, query FROM pg_stat_activity
+WHERE pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory');
 ```
 
-## PostgreSQL-specific features
+## Vector columns (pgvector)
 
-### JSON columns
-
-```go
-import "github.com/getevo/evo/v2/lib/db/types"
-
-type Product struct {
-    ID       uint            `gorm:"primaryKey"`
-    Name     string
-    Metadata types.JSON      `gorm:"type:jsonb"`
-    Tags     types.JSONSlice `gorm:"type:jsonb"`
-}
-```
-
-### UUID primary key
-
-```go
-import "github.com/getevo/evo/v2/lib/db/types"
-
-type Order struct {
-    ID        types.UUID `gorm:"type:uuid;default:gen_random_uuid();primaryKey"`
-    Reference string
-}
-```
-
-### Array columns
-
-```go
-import "github.com/getevo/evo/v2/lib/db/types"
-
-type Post struct {
-    ID   uint
-    Tags types.Strings `gorm:"type:text[]"`
-}
-```
-
-### Vector columns (pgvector)
-
-`types.Vector` stores an embedding in a [pgvector](https://github.com/pgvector/pgvector)
-`vector` column, with an HNSW or IVFFlat index and distance search:
+`types.Vector` stores an embedding in a pgvector `vector` column, with an HNSW or IVFFlat index:
 
 ```go
 import "github.com/getevo/evo/v2/lib/db/types"
@@ -281,69 +148,89 @@ db.Model(&Document{}).
     Find(&docs)
 ```
 
-Migration creates the extension, the `vector(1536)` column and the index. The
-column is nullable, because a row usually exists before its embedding is
-computed.
+The migration runs `CREATE EXTENSION IF NOT EXISTS vector`, then adds the `vector(1536)` column and the index. The column can be `NULL`, because a row usually exists before its embedding.
 
-This needs PostgreSQL with the pgvector extension available — there is no
-equivalent on the other drivers. **See [Vector Columns](vector.md)** for the full
-documentation: index methods and metrics, searching, the API, pitfalls and a
-runnable example.
+This needs Postgres with pgvector installed. The other drivers have no vector type. The full guide is in [Vector Columns](vector.md).
 
-## Health checks
-
-Use `db.Ping` and `db.HealthCheck` to integrate with the EVO health check system:
+## Using the database
 
 ```go
-import (
-    "context"
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/db"
-)
+import "github.com/getevo/evo/v2/lib/db"
 
-func main() {
-    evo.Setup(pgsql.Driver{})
+inv := Invoice{Number: "2026-0001", Total: 99.50}
+db.Create(&inv)
 
-    // Liveness: fast ping
-    evo.OnHealthCheck(func() error {
-        return db.Ping(context.Background(), db.GetInstance())
-    })
+var open []Invoice
+db.Where("status = ?", "open").Find(&open)
 
-    // Readiness: wait for DB on startup
-    evo.OnReadyCheck(func() error {
-        return db.WaitForDB(context.Background(), db.GetInstance(), 5, time.Second)
-    })
+// Full-text search. It uses the ft_invoices index.
+var found []Invoice
+db.Where("to_tsvector('english', note) @@ plainto_tsquery('english', ?)", "refund").Find(&found)
+```
 
-    evo.Run()
+JSON types make a `json` column. Add `type:jsonb` if you want `jsonb`:
+
+```go
+type Product struct {
+    ID   uint                     `gorm:"column:id;primaryKey;autoIncrement"`
+    Meta types.JSON               `gorm:"column:meta;type:jsonb"`
+    Tags types.JSONSlice[string]  `gorm:"column:tags;type:jsonb"`
 }
 ```
 
-See [health-checks.md](health-checks.md) and [database.md](database.md) for full details.
+More in [Database](database.md).
 
-## Troubleshooting
+## Use the dialect without evo.Setup
 
-### Cannot connect
+```go
+import (
+    "fmt"
 
-- Verify `Server`, `Username`, `Password`, `Database` values.
-- Check `SSLMode` — many local setups need `disable`.
-- Confirm the PostgreSQL server is reachable from the application host.
+    evopg "github.com/getevo/evo/v2/lib/pgsql"
+    "github.com/getevo/evo/v2/lib/db/schema"
+    "gorm.io/driver/postgres"
+    "gorm.io/gorm"
+)
 
-### Schema not found
+func main() {
+    evopg.RegisterDialect() // uses the "public" schema
 
-- The `Schema` field defaults to `public`. If you use a custom schema, create it first: `CREATE SCHEMA tenant_a;`
+    gdb, err := gorm.Open(postgres.Open("host=localhost user=postgres password=secret dbname=myapp sslmode=disable"), &gorm.Config{})
+    if err != nil {
+        panic(err)
+    }
 
-### Migration lock stuck
-
-If the application crashed mid-migration the advisory lock may remain. Release it manually:
-
-```sql
-SELECT pg_advisory_unlock(hashtext('schema_migration_lock'));
+    schema.UseModel(gdb, Invoice{})
+    for _, q := range schema.GetMigrationScript(gdb) {
+        fmt.Println(q)
+    }
+}
 ```
 
-## See Also
+For another schema, use `schema.SetDialect(evopg.NewPGDialect("tenant_a"))` instead of `RegisterDialect()`.
 
+## Common problems
+
+**Can't connect.**
+Check `Server`, `Username`, `Password` and `Database`. Many local servers need `SSLMode: disable`.
+
+**Every run wants to create my tables again.**
+`Schema` and the connection's `search_path` don't match. See [Schema](#schema).
+
+**`permission denied to create extension "vector"`**
+Your user can't create extensions. Ask an admin to run `CREATE EXTENSION vector;` once. After that, EVO's `IF NOT EXISTS` does nothing.
+
+**I removed a value from an enum tag, but it's still in the type.**
+EVO only adds enum values. Remove it by hand if you must.
+
+**The migration waits forever.**
+Another copy of your app holds the migration lock. Wait for it, or find it with the query in [Migration lock](#migration-lock).
+
+## See also
+
+- [Database](database.md)
+- [Database Migration](migration.md)
 - [Vector Columns (pgvector)](vector.md)
 - [MySQL Driver](mysql.md)
-- [Database](database.md)
+- [SQLite Driver](sqlite.md)
 - [Health Checks](health-checks.md)
-- [Migration](migration.md)

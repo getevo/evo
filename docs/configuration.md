@@ -1,43 +1,186 @@
 # Configuration and Settings
 
-EVO provides a thread-safe, multi-source configuration system via `lib/settings`. Settings are loaded from environment variables, YAML files, databases, and command-line arguments, with a clear priority order.
-
-## Loading priority (highest wins)
-
-1. **Command-line arguments** (`--KEY=value`)
-2. **YAML configuration file** (`./config.yml` or path from `-c` flag)
-3. **Database settings** (if database is enabled)
-4. **Environment variables**
-
-## Quick Start
+EVO reads settings from four places: environment variables, the database, a YAML file and command-line arguments. You read any of them with one call, `settings.Get`.
 
 ```go
 import "github.com/getevo/evo/v2/lib/settings"
 
-// Read a value (with optional default)
-host := settings.Get("DATABASE.HOST", "localhost").String()
-port := settings.Get("DATABASE.PORT", 5432).Int()
-debug := settings.Get("APP.DEBUG", false).Bool()
-
-// Set a value at runtime
-settings.Set("APP.NAME", "MyService")
-
-// Check existence
-exists, value := settings.Has("FEATURE.ENABLED")
+name := settings.Get("APP.NAME", "my-service").String()
+port := settings.Get("APP.PORT", 8080).Int()
 ```
 
-EVO calls `settings.Init()` automatically during `evo.Setup()`.
+`evo.Setup()` loads all settings for you. You don't need to call `settings.Init()` yourself.
 
-## YAML configuration
+## Where settings come from
 
-The default config file is `./config.yml`. Override with `-c /path/to/config.yml`.
+When the same key is set in more than one place, the later source wins:
+
+1. Environment variables
+2. Database settings (only when the database is enabled)
+3. The YAML file
+4. Command-line arguments
+
+So a command-line argument beats the YAML file, and the YAML file beats an environment variable.
+
+## Do I need a config.yml?
+
+No. Your app starts without one. EVO then uses the built-in HTTP defaults, so the server listens on `0.0.0.0:8080`.
+
+```go
+package main
+
+import "github.com/getevo/evo/v2"
+
+func main() {
+    if err := evo.Setup(); err != nil {
+        panic(err)
+    }
+    evo.Get("/hello", func(r *evo.Request) any {
+        return "hello"
+    })
+    if err := evo.Run(); err != nil {
+        panic(err)
+    }
+}
+```
+
+Run it with no config file and open `http://localhost:8080/hello`.
+
+The default file is `./config.yml`. Use `-c` to load another one:
+
+```bash
+./myapp -c /etc/myapp/config.yml
+```
+
+## The HTTP section
+
+These are the HTTP defaults EVO uses when there's no `HTTP` section at all:
+
+| Key | Default | What it does |
+|---|---|---|
+| `Host` | `0.0.0.0` | Address to listen on |
+| `Port` | `8080` | Port to listen on |
+| `Network` | `tcp4` | Not applied yet (see note below) |
+| `Prefork` | `false` | Not applied yet (see note below) |
+| `ServerHeader` | `EVO NG` | Value of the `Server` response header |
+| `StrictRouting` | `false` | Treat `/foo` and `/foo/` as different routes |
+| `CaseSensitive` | `false` | Treat `/Foo` and `/foo` as different routes |
+| `Immutable` | `false` | Keep request values valid after the handler returns |
+| `UnescapePath` | `false` | Decode `%xx` in the path before routing |
+| `ETag` | `false` | Not applied yet (see note below) |
+| `BodyLimit` | `128kb` | Largest request body the server accepts |
+| `Concurrency` | `1024` | Most connections at the same time |
+| `ReadTimeout` | `1s` | Time to read the full request |
+| `WriteTimeout` | `5s` | Time to write the response |
+| `IdleTimeout` | `0` | Keep-alive wait time. `0` means use `ReadTimeout` |
+| `ReadBufferSize` | `8kb` | Read buffer per connection. It also limits header size |
+| `WriteBufferSize` | `4kb` | Write buffer per connection |
+| `CompressedFileSuffix` | `.evo.gz` | Not applied yet (see note below) |
+| `ProxyHeader` | empty | Header that holds the client IP (see below) |
+| `GETOnly` | `false` | Reject every method except GET |
+| `DisableKeepalive` | `false` | Close the connection after each response |
+| `DisableDefaultDate` | `false` | Don't send the `Date` header |
+| `DisableDefaultContentType` | `false` | Don't send a default `Content-Type` |
+| `DisableHeaderNormalizing` | `false` | Keep header names exactly as sent |
+| `ReduceMemoryUsage` | `false` | Use less memory, more CPU |
+| `EnablePrintRoutes` | `false` | Not applied yet (see note below) |
+| `Recover` | `true` | Turn a panic in a handler into a `500` |
+
+Here is the same thing as YAML. Copy it if you want to start from the defaults:
+
+```yaml
+HTTP:
+  Host: 0.0.0.0
+  Port: "8080"
+  Network: tcp4
+  Prefork: false
+  ServerHeader: EVO NG
+  StrictRouting: false
+  CaseSensitive: false
+  Immutable: false
+  UnescapePath: false
+  ETag: false
+  BodyLimit: 128kb
+  Concurrency: 1024
+  ReadTimeout: 1s
+  WriteTimeout: 5s
+  IdleTimeout: 0
+  ReadBufferSize: 8kb
+  WriteBufferSize: 4kb
+  CompressedFileSuffix: .evo.gz
+  ProxyHeader: ""
+  GETOnly: false
+  DisableKeepalive: false
+  DisableDefaultDate: false
+  DisableDefaultContentType: false
+  DisableHeaderNormalizing: false
+  ReduceMemoryUsage: false
+  EnablePrintRoutes: false
+  Recover: true
+```
+
+EVO accepts `Network`, `Prefork`, `ETag`, `CompressedFileSuffix` and `EnablePrintRoutes`, but it doesn't pass them to the server yet. Fiber v3 moved these options, so changing them has no effect for now.
+
+Key names don't care about case or underscores. `BodyLimit`, `bodylimit` and `body_limit` all work.
+
+### Write the whole HTTP section
+
+This part trips people up. The defaults above are used only when the `HTTP` section is missing. Once you write an `HTTP` section, every key you leave out stays empty. It does not fall back to the default.
+
+```yaml
+# Bad: Host, ReadTimeout, BodyLimit and the rest are now empty
+HTTP:
+  Port: "9090"
+```
+
+So when you write an `HTTP` section, copy the full block above and change what you need.
+
+There's one exception. `Recover` stays on when you leave it out, so a short `HTTP` section never turns crash protection off by accident.
+
+### Recover from panics
+
+`Recover` is on by default. When a handler panics, EVO logs the panic with a stack trace and sends `500 Internal Server Error`. The server keeps running and serves the next request.
+
+To turn it off, add this line to your `HTTP` section:
+
+```yaml
+  Recover: false
+```
+
+With `Recover: false`, a panic in a handler stops your app.
+
+### Client IP and ProxyHeader
+
+`Request.IP()` finds the client IP for you. It checks these in order and uses the first valid IP:
+
+1. The header in `ProxyHeader`, if you set one
+2. `CF-Connecting-IP`
+3. `True-Client-IP`
+4. `X-Real-IP`
+5. `X-Forwarded-For` (the first IP in the list)
+6. `X-Client-IP`
+7. The remote address of the connection
+
+`ProxyHeader` is empty by default, so most apps don't need to set it. Set it only when your proxy uses a header that isn't in the list:
+
+```yaml
+  ProxyHeader: X-My-Client-IP
+```
+
+`IP()` remembers which header worked and checks it first on the next requests. If that header is missing later, it searches again.
+
+Clients can fake these headers. Only trust `IP()` when a proxy you control sets them.
+
+### HTTP settings come from the YAML file
+
+EVO builds the HTTP config from the `HTTP` section of the YAML file. An environment variable like `HTTP_PORT` or an argument like `--HTTP.Port 9090` doesn't change the server port.
+
+## YAML files
+
+A bigger example:
 
 ```yaml
 # config.yml
-HTTP:
-  Host: "0.0.0.0"
-  Port: "8080"
-
 Database:
   Enabled: true
   Type: postgres
@@ -45,153 +188,123 @@ Database:
   Username: "postgres"
   Password: "secret"
   Database: "myapp"
-  Schema: "public"
-  SSLMode: "disable"
-  Debug: 3
-  MaxOpenConns: "100"
-  MaxIdleConns: "10"
-  ConnMaxLifTime: "1h"
-  SlowQueryThreshold: "500ms"
 
 App:
   Name: "MyApp"
-  Version: "1.0.0"
-  Debug: "false"
+  Debug: false
 ```
 
-Keys are **case-insensitive** and **dot-notation** is supported. `DATABASE.HOST`, `database.host`, and `Database.Host` all refer to the same key internally.
+See [Database](database.md) for all database keys.
+
+You read nested keys with dots:
+
+```go
+settings.Get("APP.NAME").String()      // "MyApp"
+settings.Get("Database.Type").String() // "postgres"
+```
+
+## Key names
+
+Every key is changed to upper case, and every character that isn't a letter or a digit becomes `_`:
+
+```
+database.host  ->  DATABASE_HOST
+HTTP-Port      ->  HTTP_PORT
+app/name       ->  APP_NAME
+```
+
+So all of these read the same value:
+
+```go
+settings.Get("database.host")
+settings.Get("DATABASE_HOST")
+settings.Get("Database-Host")
+```
 
 ## Environment variables
 
-Any environment variable is available as a setting. Dots and hyphens are treated as separators:
+Every environment variable is a setting:
 
 ```bash
-export DATABASE_HOST=localhost
-export DATABASE_PORT=5432
 export APP_NAME=MyService
 ```
 
 ```go
-settings.Get("DATABASE.HOST").String() // "localhost"
-settings.Get("APP.NAME").String()      // "MyService"
+settings.Get("APP.NAME").String() // "MyService"
 ```
 
 ## Command-line arguments
 
-Override any setting at startup:
+Two forms work:
 
 ```bash
-./myapp --DATABASE.HOST=prod-db --DATABASE.PORT=5432 --APP.DEBUG=true
+./myapp APP.NAME=MyService
+./myapp --APP.NAME MyService
 ```
 
-Select a custom config file:
+Both set `APP.NAME`. Note that `--APP.NAME=MyService` does not work. With `--`, put a space before the value.
 
-```bash
-./myapp -c /etc/myapp/config.yml
-```
+## Reading values
 
-## API Reference
-
-### `settings.Get(key, default...) generic.Value`
-
-Retrieves a setting. Returns `generic.Value` which converts to any type.
+`settings.Get` returns a `generic.Value`. Convert it to the type you need:
 
 ```go
-// String
-name := settings.Get("APP.NAME", "default").String()
+v := settings.Get("MY.KEY", "default")
 
-// Int
-port := settings.Get("HTTP.PORT", 8080).Int()
-
-// Bool
-debug := settings.Get("APP.DEBUG", false).Bool()
-
-// Duration
-timeout := settings.Get("HTTP.TIMEOUT", "30s").Duration()
-
-// Float
-ratio := settings.Get("CACHE.RATIO", 0.75).Float64()
+v.String()   // string
+v.Int()      // int
+v.Int64()    // int64
+v.Float64()  // float64
+v.Bool()     // bool
+v.Duration() // time.Duration, from "30s", "5m", "1h"
+v.Time()     // time.Time
+v.IsNil()    // true when there is no value
 ```
 
-### `settings.Has(key) (bool, generic.Value)`
+The second argument is the default. You get it when the key isn't set.
 
-Checks if a key exists.
+Check if a key exists:
 
 ```go
-exists, value := settings.Has("FEATURE.ENABLED")
-if exists {
-    fmt.Println("Feature flag:", value.Bool())
+if ok, v := settings.Has("FEATURE.ENABLED"); ok {
+    fmt.Println("feature flag:", v.Bool())
 }
 ```
 
-### `settings.Set(key, value)`
+Get a copy of everything:
 
-Updates a setting at runtime. Persists to database if database settings are enabled. Triggers registered change callbacks.
+```go
+for key, value := range settings.All() {
+    fmt.Println(key, "=", value)
+}
+```
+
+## Changing values at runtime
 
 ```go
 settings.Set("APP.MAINTENANCE", true)
-settings.Set("CACHE.TTL", "5m")
-settings.Set("MAX.RETRIES", 3)
-```
 
-### `settings.SetMulti(map[string]any)`
-
-Updates multiple settings efficiently in a single lock cycle.
-
-```go
 settings.SetMulti(map[string]any{
-    "DATABASE.HOST": "new-host",
-    "DATABASE.PORT": 5433,
-    "APP.DEBUG":     false,
+    "APP.DEBUG":   false,
+    "CACHE.TTL":   "5m",
 })
 ```
 
-### `settings.All() map[string]any`
+When the database is enabled, `Set` and `SetMulti` also save the value to the database.
 
-Returns a snapshot of all current settings.
-
-```go
-all := settings.All()
-for key, value := range all {
-    fmt.Printf("%s = %v\n", key, value)
-}
-```
-
-### `settings.Delete(key) bool`
-
-Removes a setting. Returns true if it existed.
+Save all settings to a file or to the database:
 
 ```go
-removed := settings.Delete("TEMP.VALUE")
-```
-
-### `settings.SaveToYAML(filename) error`
-
-Saves all current settings to a YAML file.
-
-```go
-settings.Set("DATABASE.HOST", "localhost")
-settings.Set("DATABASE.PORT", 5432)
 settings.SaveToYAML("./config.yml")
-// Result:
-// database:
-//   host: localhost
-//   port: 5432
-```
 
-### `settings.SaveToDB() error`
-
-Saves all settings to the database (requires database to be enabled).
-
-```go
 if err := settings.SaveToDB(); err != nil {
     log.Error("failed to save settings", "error", err)
 }
 ```
 
-### `settings.Reload() error`
+## Reloading
 
-Hot-reloads all settings from all sources and triggers `OnReload` callbacks. Useful for configuration changes without restart.
+`settings.Reload()` reads every source again:
 
 ```go
 if err := settings.Reload(); err != nil {
@@ -199,202 +312,58 @@ if err := settings.Reload(); err != nil {
 }
 ```
 
-## Change tracking
-
-### `settings.OnReload(func())`
-
-Called whenever `settings.Reload()` runs (also called at startup).
+`OnReload` runs your function after each reload:
 
 ```go
 settings.OnReload(func() {
     log.Info("configuration reloaded")
-    cache.Clear()
 })
 ```
 
-### `settings.Track(pattern, func())`
+The web server doesn't restart on reload. HTTP settings are read once, in `evo.Setup()`.
 
-Called when a matching setting changes. Supports wildcards.
+## Watching a key
+
+`settings.Track` runs your function once right away, and again each time `Set` or `SetMulti` changes a matching key. `Reload` doesn't trigger it.
 
 ```go
-// Exact key
-settings.Track("DATABASE.HOST", func() {
-    log.Info("database host changed — reconnecting...")
-    reconnectDB()
+settings.Track("OPENAI.API_KEY", func() {
+    apiKey = settings.Get("OPENAI.API_KEY").String()
+    client = openai.NewClient(apiKey)
 })
+```
 
-// Wildcard: any DATABASE.* key
+The function gets no arguments. Read the new value inside it.
+
+You can use `*` as a wildcard:
+
+```go
 settings.Track("DATABASE.*", func() {
     log.Info("database config changed")
-    reconnectDB()
 })
 
-// Global wildcard: any setting
 settings.Track("*", func() {
-    log.Info("configuration changed")
-    app.Reload()
+    log.Info("some setting changed")
 })
 ```
 
-**Note**: The callback receives no parameters. Read the new value inside the callback:
+## Settings in the database
+
+When the database is enabled, EVO also loads settings from the `settings` and `settings_domain` tables. EVO doesn't create these tables. If they don't exist, EVO skips this step without an error.
+
+## Check required keys at startup
 
 ```go
-settings.Track("HTTP.PORT", func() {
-    newPort := settings.Get("HTTP.PORT").Int()
-    log.Info("port changed", "port", newPort)
-})
-```
-
-The callback is also invoked once immediately at registration time.
-
-## Key normalization
-
-All keys are normalized before storage:
-- Converted to **uppercase**
-- Non-alphanumeric characters replaced with **underscore**
-
-```
-"database.host"   → "DATABASE_HOST"
-"HTTP-Port"       → "HTTP_PORT"
-"app/name"        → "APP_NAME"
-```
-
-Use any separator in your code — it all maps to the same key:
-
-```go
-settings.Get("database.host")
-settings.Get("DATABASE_HOST")
-settings.Get("database-host")
-// All return the same value
-```
-
-## Database settings
-
-When the database is enabled, settings are loaded from and saved to a `settings` table. The table is created automatically.
-
-```go
-// After db is enabled and evo.Setup() is called:
-
-// Persist a setting to the database
-settings.Set("FEATURE.DARK_MODE", true)  // auto-saved to DB
-
-// Read a setting that was changed in the database
-settings.Reload() // reloads all sources including DB
-value := settings.Get("FEATURE.DARK_MODE").Bool()
-```
-
-## `generic.Value` type conversions
-
-`settings.Get` returns a `generic.Value`. Available conversion methods:
-
-```go
-v := settings.Get("MY.KEY", "default")
-
-v.String()    // string
-v.Int()       // int
-v.Int64()     // int64
-v.Float64()   // float64
-v.Bool()      // bool
-v.Duration()  // time.Duration  (parses "30s", "5m", "1h")
-v.Time()      // time.Time
-v.Bytes()     // []byte
-v.IsNil()     // bool
-```
-
-## Practical examples
-
-### Database connection with settings
-
-```go
-import (
-    "github.com/getevo/evo/v2/lib/settings"
-    "github.com/getevo/evo/v2/lib/pgsql"
-    "github.com/getevo/evo/v2"
-)
-
-func main() {
-    evo.Setup(pgsql.Driver{})
-
-    // Settings are loaded — DATABASE.* keys available
-    host := settings.Get("DATABASE.SERVER").String()
-    db   := settings.Get("DATABASE.DATABASE").String()
-    log.Info("connected", "host", host, "db", db)
-
-    evo.Run()
-}
-```
-
-### Feature flags
-
-```go
-// In config.yml:
-// Feature:
-//   NewUI: "true"
-//   Beta:  "false"
-
-enabled := settings.Get("FEATURE.NEWUI", false).Bool()
-if enabled {
-    evo.Get("/dashboard", newDashboardHandler)
-}
-```
-
-### Dynamic reconnection
-
-```go
-settings.Track("DATABASE.*", func() {
-    log.Info("database config changed — reconnecting")
-    // trigger reconnection logic
-})
-```
-
-### Reactive app variables (AI client, API keys)
-
-`settings.Track` is the recommended pattern for keeping app-level variables in sync with configuration. The callback fires once at registration (to initialize the value) and again whenever the setting changes:
-
-```go
-import (
-    "github.com/getevo/evo/v2/lib/settings"
-    openai "github.com/sashabaranov/go-openai"
-)
-
-var (
-    APIKey string
-    client *openai.Client
-)
-
-func (a App) Register() error {
-    settings.Track("OPENAI.API_KEY", func() {
-        APIKey = settings.Get("OPENAI.API_KEY").String()
-        client = openai.NewClient(APIKey)
-    })
-    return nil
-}
-```
-
-When `OPENAI.API_KEY` changes at runtime (e.g. via `settings.Set` or a config reload), the callback re-runs and `client` is replaced automatically — no restart required.
-
-### Startup validation
-
-```go
-required := []string{"DATABASE.SERVER", "DATABASE.USERNAME", "DATABASE.PASSWORD", "APP.SECRET"}
-for _, key := range required {
-    if exists, _ := settings.Has(key); !exists {
+for _, key := range []string{"DATABASE.SERVER", "DATABASE.USERNAME", "APP.SECRET"} {
+    if ok, _ := settings.Has(key); !ok {
         log.Fatal("missing required config: " + key)
     }
 }
 ```
 
-### Saving config back to YAML
+## See also
 
-```go
-// Load, override, save
-settings.Set("HTTP.PORT", "9090")
-settings.Set("APP.DEBUG", "true")
-settings.SaveToYAML("./config.yml")
-```
-
-## See Also
-
+- [Web Server](webserver.md)
 - [Database](database.md)
 - [Args](args.md)
 - [Logging](log.md)

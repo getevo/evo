@@ -1,53 +1,57 @@
 # Database
 
-EVO provides a unified database layer built on [GORM](https://gorm.io/docs). It supports MySQL/MariaDB and PostgreSQL through pluggable drivers, with built-in schema migration, health checks, and connection pool management.
-
-## Supported databases
-
-| Database | Driver package | Notes |
-|---|---|---|
-| MySQL 5.7+ | `lib/mysql` | Full support, auto-detects MariaDB |
-| MariaDB | `lib/mysql` | Detected automatically via `SELECT VERSION()` |
-| TiDB | `lib/mysql` | Wire-compatible with MySQL |
-| PostgreSQL 12+ | `lib/pgsql` | Full support, schema-aware |
-
-## Quick Start
-
-### MySQL
+EVO gives you one database layer on top of [GORM](https://gorm.io/docs). You pick a driver, fill in `config.yml`, and use the `db` package anywhere in your app.
+EVO can also create and update your tables from your structs. See [Database Migration](migration.md).
 
 ```go
 package main
 
 import (
     "github.com/getevo/evo/v2"
+    "github.com/getevo/evo/v2/lib/db"
     "github.com/getevo/evo/v2/lib/mysql"
 )
 
+type User struct {
+    ID   uint   `gorm:"column:id;primaryKey;autoIncrement"`
+    Name string `gorm:"column:name;size:100"`
+}
+
 func main() {
-    evo.Setup(mysql.Driver{})
+    if err := evo.Setup(mysql.Driver{}); err != nil {
+        panic(err)
+    }
+    db.UseModel(User{})
+    if err := db.DoMigration(); err != nil { // creates the users table
+        panic(err)
+    }
+
+    db.Create(&User{Name: "Alice"})
+
+    var users []User
+    db.Where("name = ?", "Alice").Find(&users)
+
     evo.Run()
 }
 ```
 
-### PostgreSQL
+## Drivers
 
-```go
-package main
+| Database | Package | Driver | `Type` in config |
+|---|---|---|---|
+| MySQL | `lib/mysql` | `mysql.Driver{}` | `mysql` |
+| MariaDB | `lib/mysql` | `mysql.Driver{}` | `mysql` or `mariadb` |
+| TiDB | `lib/mysql` | `mysql.Driver{}` | `mysql` |
+| PostgreSQL | `lib/pgsql` | `pgsql.Driver{}` | `postgres`, `postgresql` or `pgsql` |
+| SQLite | `lib/sqlite` | `sqlite.Driver{}` | `sqlite` |
 
-import (
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/pgsql"
-)
+Pass exactly one driver to `evo.Setup()`. If `Database.Enabled` is `true` and you pass no driver, `Setup` returns an error. It also returns an error if `Type` names a different database than the driver you passed.
 
-func main() {
-    evo.Setup(pgsql.Driver{})
-    evo.Run()
-}
-```
+Each driver has its own page: [MySQL](mysql.md), [PostgreSQL](pgsql.md), [SQLite](sqlite.md).
 
-## Configuration (`config.yml`)
+## Configuration
 
-### MySQL / MariaDB / TiDB
+### MySQL / MariaDB
 
 ```yaml
 Database:
@@ -57,12 +61,8 @@ Database:
   Username: "root"
   Password: "secret"
   Database: "myapp"
-  SSLMode: "false"
   Params: "charset=utf8mb4&parseTime=True&loc=Local"
   Debug: 3
-  MaxOpenConns: "100"
-  MaxIdleConns: "10"
-  ConnMaxLifTime: "1h"
   SlowQueryThreshold: "500ms"
 ```
 
@@ -76,279 +76,211 @@ Database:
   Username: "postgres"
   Password: "secret"
   Database: "myapp"
-  Schema: "public"       # PostgreSQL schema (default: public)
-  SSLMode: "disable"     # disable | require
-  Params: ""
+  Schema: "public"
+  SSLMode: "disable"
   Debug: 3
-  MaxOpenConns: "100"
-  MaxIdleConns: "10"
-  ConnMaxLifTime: "1h"
   SlowQueryThreshold: "500ms"
 ```
 
-### Configuration reference
+### SQLite
 
-| Key | Type | Description |
-|---|---|---|
-| `Enabled` | bool | Enable/disable the database connection |
-| `Type` | string | `mysql` or `postgres` |
-| `Server` | string | `host:port` |
-| `Username` | string | Database user |
-| `Password` | string | Database password |
-| `Database` | string | Database name |
-| `Schema` | string | PostgreSQL schema name (ignored for MySQL) |
-| `SSLMode` | string | SSL mode (`false`/`disable`, `true`/`require`) |
-| `Params` | string | Additional DSN parameters appended verbatim |
-| `Debug` | int | Log verbosity: 1=silent, 2=warn, 3=error, 4=info |
-| `MaxOpenConns` | int | Max concurrent connections |
-| `MaxIdleConns` | int | Max idle connections in pool |
-| `ConnMaxLifTime` | duration | Max connection lifetime |
-| `SlowQueryThreshold` | duration | Log queries slower than this |
+```yaml
+Database:
+  Enabled: true
+  Type: sqlite
+  Server: "./data/app.db"    # empty means in memory
+```
 
-## Accessing the database
+### All keys
 
-### Via `db` package (recommended)
+| Key | What it does |
+|---|---|
+| `Enabled` | Turns the database on. |
+| `Type` | Which database. Must match the driver you pass to `evo.Setup()`. |
+| `Server` | `host:port`. For SQLite, the file path. |
+| `Username` | Database user. |
+| `Password` | Database password. |
+| `Database` | Database name. |
+| `Schema` | Postgres only. The schema the migrator reads (default `public`). See [pgsql.md](pgsql.md#schema). |
+| `SSLMode` | Postgres only. `true`, `require` or `1` turns TLS on. |
+| `Params` | Extra DSN options, added as you wrote them. |
+| `Debug` | GORM log level: `4` = every query, `3` = warnings, `2` = errors, anything else = silent. |
+| `SlowQueryThreshold` | Queries slower than this (for example `500ms`) are logged. |
+| `MaxOpenConns` | Read, but not used yet. See below. |
+| `MaxIdleConns` | Read, but not used yet. |
+| `ConnMaxLifTime` | Read, but not used yet. |
+
+Right now EVO doesn't apply the three pool settings to the connection. Set the pool yourself after `evo.Setup()`:
+
+```go
+sqlDB, err := db.DB()
+if err != nil {
+    panic(err)
+}
+sqlDB.SetMaxOpenConns(100)
+sqlDB.SetMaxIdleConns(10)
+sqlDB.SetConnMaxLifetime(time.Hour)
+```
+
+Don't do this for an in-memory SQLite database. It must stay at one connection.
+
+## Getting the connection
+
+Most of the time you call the `db` package. It wraps the GORM functions you know:
 
 ```go
 import "github.com/getevo/evo/v2/lib/db"
 
-var users []User
-db.Where("active = ?", true).Find(&users)
+var user User
+db.First(&user, 1)
 ```
 
-### Via `evo.GetDBO()`
+If you need the `*gorm.DB` itself:
 
 ```go
-import "github.com/getevo/evo/v2"
-
-gormDB := evo.GetDBO()
-gormDB.Find(&users)
+gdb := db.GetInstance()   // the shared *gorm.DB
+gdb = evo.GetDBO()        // the same, opens it if needed
+gdb = evo.GetDBO(ctx)     // with a context
 ```
 
-### With context
+With a timeout:
 
 ```go
-import (
-    "context"
-    "github.com/getevo/evo/v2/lib/db"
-)
-
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 defer cancel()
 
 var user User
-db.WithContext(ctx).First(&user, id)
+db.WithContext(ctx).First(&user, 1)
 ```
 
-## CRUD operations
+## Create, read, update, delete
 
 ### Create
 
 ```go
-user := User{Name: "Alice", Email: "alice@example.com"}
-result := db.Create(&user)
-if result.Error != nil {
-    // handle error
+user := User{Name: "Alice"}
+if err := db.Create(&user).Error; err != nil {
+    return err
 }
-fmt.Println(user.ID) // auto-set after insert
+fmt.Println(user.ID) // set after the insert
 ```
 
 ### Read
 
 ```go
-// By primary key
 var user User
-db.First(&user, 1)
+db.First(&user, 1)                      // by primary key
 
-// With conditions
 var users []User
-db.Where("email LIKE ?", "%@example.com").
-    Order("created_at DESC").
+db.Where("name LIKE ?", "A%").
+    Order("id DESC").
     Limit(10).
     Find(&users)
 
-// Count
 var total int64
-db.Model(&User{}).Where("active = ?", true).Count(&total)
+db.Model(&User{}).Where("name <> ?", "").Count(&total)
 ```
 
 ### Update
 
 ```go
-// Update specific columns
 db.Model(&user).Update("name", "Alice Smith")
 
-// Update multiple columns
-db.Model(&user).Updates(User{Name: "Alice Smith", Active: true})
+db.Model(&user).Updates(User{Name: "Alice Smith"})   // skips zero values
 
-// Update with map (zero values are also updated)
-db.Model(&user).Updates(map[string]any{
-    "name":   "Alice Smith",
-    "active": false,
-})
+db.Model(&user).Updates(map[string]any{"name": ""})  // a map also writes zero values
 ```
 
 ### Delete
 
 ```go
-// Delete by value
 db.Delete(&user)
-
-// Delete by condition
-db.Where("created_at < ?", time.Now().AddDate(-1, 0, 0)).Delete(&User{})
+db.Where("id > ?", 100).Delete(&User{})
 ```
+
+If the model has a soft delete field, `Delete` sets it instead of removing the row.
 
 ## Transactions
 
 ```go
 err := db.Transaction(func(tx *gorm.DB) error {
     if err := tx.Create(&order).Error; err != nil {
-        return err // auto-rollback
+        return err // rolls back
     }
     if err := tx.Model(&product).Update("stock", gorm.Expr("stock - ?", 1)).Error; err != nil {
         return err
     }
-    return nil // auto-commit
+    return nil // commits
 })
 ```
 
-Manual transaction:
+Inside the callback, use `tx` for every query. On an in-memory SQLite database, calling `db` there makes your app hang. See [sqlite.md](sqlite.md#in-memory-databases).
+
+By hand:
 
 ```go
 tx := db.Begin()
-defer func() {
-    if r := recover(); r != nil {
-        tx.Rollback()
-    }
-}()
-
 if err := tx.Create(&record).Error; err != nil {
     tx.Rollback()
     return err
 }
-
-tx.Commit()
+return tx.Commit().Error
 ```
 
 ## Raw SQL
 
 ```go
-// Execute
-db.Exec("UPDATE users SET active = ? WHERE last_login < ?", false, cutoff)
+db.Exec("UPDATE users SET name = ? WHERE id = ?", "Bob", 7)
 
-// Query with scan
-type Result struct {
+type Row struct {
     Name  string
     Count int64
 }
-var results []Result
-db.Raw("SELECT name, COUNT(*) AS count FROM orders GROUP BY name").Scan(&results)
+var rows []Row
+db.Raw("SELECT name, COUNT(*) AS count FROM users GROUP BY name").Scan(&rows)
 ```
 
-## Driver interface
+## Models
 
-You can implement custom drivers by satisfying the `db.Driver` interface:
+`db.UseModel` registers models for migration and for lookups by name:
 
 ```go
-// lib/db/driver.go
-type Driver interface {
-    Name() string
-    Open(config DriverConfig, gormConfig *gorm.Config) (*gorm.DB, error)
-    GetMigrationScript(db *gorm.DB) []string
-}
+db.UseModel(User{}, Order{})
 
-type DriverConfig struct {
-    Server   string // host:port
-    Username string
-    Password string
-    Database string
-    Schema   string  // PostgreSQL schema name
-    SSLMode  string
-    Params   string  // extra DSN params
-}
+all := db.Models()            // []schema.Model
+m := db.GetModel("users")     // by table name, or by "package.Type"
+fmt.Println(m.Table, m.PrimaryKey)
 ```
 
-Register and retrieve the driver:
+`evo.Models()` and `evo.GetModel()` do the same thing.
+
+Pass values (`User{}`), not pointers. A pointer still migrates, but `GetModel` can't find it.
+
+## Migration
+
+```shell
+./myapp --migration-dry-run   # show the SQL
+./myapp --migration-do        # run it
+```
 
 ```go
-db.RegisterDriver(myDriver)
-driver := db.GetDriver()
+db.OnBeforeMigration(func(tx *gorm.DB) { log.Info("migrating") })
+db.OnAfterMigration(func(tx *gorm.DB) { log.Info("done") })
 ```
 
-## Connection management
-
-### Check if enabled
-
-```go
-if db.IsEnabled() {
-    // safe to use database
-}
-```
-
-### Get raw `*sql.DB` for pool management
-
-```go
-sqlDB, err := db.GetInstance().DB()
-if err != nil {
-    return err
-}
-
-// Set pool settings at runtime
-sqlDB.SetMaxOpenConns(50)
-sqlDB.SetMaxIdleConns(10)
-sqlDB.SetConnMaxLifetime(30 * time.Minute)
-```
-
-### Close connection gracefully
-
-```go
-import "github.com/getevo/evo/v2/lib/db"
-
-if err := db.CloseConnection(db.GetInstance()); err != nil {
-    log.Error("failed to close db", "error", err)
-}
-```
+The full guide, with all struct tags, is in [Database Migration](migration.md).
 
 ## Health checks
 
-The `db` package provides functions for Kubernetes probes and startup checks.
-
-### `db.Ping` — liveness check
-
 ```go
-err := db.Ping(context.Background(), db.GetInstance())
-```
+import (
+    "context"
+    "time"
 
-### `db.HealthCheck` — detailed stats
+    "github.com/getevo/evo/v2"
+    "github.com/getevo/evo/v2/lib/db"
+)
 
-```go
-result := db.HealthCheck(context.Background(), db.GetInstance())
-// result.Healthy          bool
-// result.ResponseTime     time.Duration
-// result.ConnectionsOpen  int
-// result.ConnectionsInUse int
-// result.ConnectionsIdle  int
-// result.MaxOpenConns     int
-// result.Error            string
-```
-
-### `db.WaitForDB` — startup retry loop
-
-```go
-// Retry up to 10 times with 2s interval
-err := db.WaitForDB(context.Background(), db.GetInstance(), 10, 2*time.Second)
-```
-
-### `db.GetConnectionStats`
-
-```go
-stats, err := db.GetConnectionStats(db.GetInstance())
-// stats is sql.DBStats with full pool info
-```
-
-### Integrating with EVO health system
-
-```go
 evo.OnHealthCheck(func() error {
     return db.Ping(context.Background(), db.GetInstance())
 })
@@ -358,58 +290,52 @@ evo.OnReadyCheck(func() error {
 })
 ```
 
-## Migration hooks
-
-Register callbacks that run before and after schema migrations:
+Other helpers:
 
 ```go
-db.OnBeforeMigration(func(gormDB *gorm.DB) {
-    log.Info("migration starting")
-})
+res := db.HealthCheck(ctx, db.GetInstance())
+// res.Healthy, res.ResponseTime, res.ConnectionsOpen, res.ConnectionsInUse,
+// res.ConnectionsIdle, res.MaxOpenConns, res.Error
 
-db.OnAfterMigration(func(gormDB *gorm.DB) {
-    log.Info("migration complete")
-    seedDatabase(gormDB)
-})
+stats, err := db.GetConnectionStats(db.GetInstance()) // sql.DBStats
+
+err = db.CloseConnection(db.GetInstance())             // on shutdown
 ```
 
-## Dialect helpers
+More in [Health Checks](health-checks.md).
+
+## Small helpers
 
 ```go
-// Get dialect name: "mysql" or "postgres"
-name := db.DialectName()
+db.IsEnabled()            // true once a connection is registered
+db.DialectName()          // "mysql", "postgres" or "sqlite"
+db.QuoteIdent("users")    // `users` on MySQL, "users" on Postgres and SQLite
 
-// Quote an identifier using the correct dialect syntax
-// MySQL: `tablename`  PostgreSQL: "tablename"
-quoted := db.QuoteIdent("tablename")
-
-// Get query SQL without executing (useful for debugging)
 sql := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
-    return tx.Where("active = ?", true).Find(&User{})
-})
+    return tx.Where("name = ?", "Alice").Find(&[]User{})
+}) // the SQL, without running it
 ```
 
-## Model registration
+## Write your own driver
 
-Register GORM models for migration:
+A driver is anything that has these three methods:
 
 ```go
-import "github.com/getevo/evo/v2/lib/db/schema"
-
-schema.UseModels(&User{}, &Order{}, &Product{})
+type Driver interface {
+    Name() string
+    Open(config db.DriverConfig, gormConfig *gorm.Config) (*gorm.DB, error)
+    GetMigrationScript(db *gorm.DB) []string
+}
 ```
 
-Retrieve registered models:
+`Open` gets the config as a `db.DriverConfig` (`Server`, `Username`, `Password`, `Database`, `Schema`, `SSLMode`, `Params`). For migration, your driver also needs a `schema.Dialect`, registered with `schema.RegisterDialect(name, dialect)`. The built-in drivers in `lib/mysql`, `lib/pgsql` and `lib/sqlite` are good examples.
 
-```go
-models := evo.Models()          // []schema.Model
-model  := evo.GetModel("users") // *schema.Model by table name
-```
+## See also
 
-## See Also
-
+- [Database Migration](migration.md)
 - [MySQL Driver](mysql.md)
 - [PostgreSQL Driver](pgsql.md)
-- [Database Migration](migration.md)
+- [SQLite Driver](sqlite.md)
+- [Vector Columns (pgvector)](vector.md)
 - [Health Checks](health-checks.md)
-- [GORM Documentation](https://gorm.io/docs)
+- [GORM documentation](https://gorm.io/docs)

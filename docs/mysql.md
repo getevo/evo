@@ -1,17 +1,7 @@
 # MySQL Driver
 
-EVO provides a MySQL/MariaDB driver via `lib/mysql`. It integrates with GORM and the EVO schema migration system, with automatic MariaDB detection.
-
-## Installation
-
-```go
-import (
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/mysql"
-)
-```
-
-## Quick Start
+`lib/mysql` connects EVO to MySQL or MariaDB through GORM.
+It finds out by itself if the server is MariaDB, and it plugs into EVO's [migration](migration.md).
 
 ```go
 package main
@@ -29,38 +19,41 @@ func main() {
 }
 ```
 
-## Configuration (`config.yml`)
-
 ```yaml
 Database:
   Enabled: true
-  Type: mysql
-  Server: "127.0.0.1:3306"    # host:port
+  Type: mysql                  # mysql or mariadb
+  Server: "127.0.0.1:3306"
   Username: "root"
   Password: "secret"
   Database: "myapp"
-  SSLMode: "false"             # false | true
   Params: "charset=utf8mb4&parseTime=True&loc=Local"
-  Debug: 3                     # 1:silent 2:warn 3:error 4:info
-  MaxOpenConns: "100"
-  MaxIdleConns: "10"
-  ConnMaxLifTime: "1h"
-  SlowQueryThreshold: "500ms"
+  Debug: 3
 ```
 
-### Recommended `Params` for MySQL
+## Configuration
+
+The driver builds this DSN:
+
+```
+<Username>:<Password>@tcp(<Server>)/<Database>?<Params>
+```
+
+`Params` goes in as you wrote it. This is a good start:
 
 ```
 charset=utf8mb4&parseTime=True&loc=Local
 ```
 
-- `charset=utf8mb4` — full Unicode support including emoji.
-- `parseTime=True` — scan `DATE`/`DATETIME` into `time.Time`.
-- `loc=Local` — use the server's local timezone.
+- `charset=utf8mb4` stores all of Unicode, emoji too.
+- `parseTime=True` reads `DATETIME` and `TIMESTAMP` into `time.Time`. Without it, scanning a time field fails.
+- `loc=Local` uses your server's time zone.
+
+For the other keys (`Debug`, `SlowQueryThreshold`, ...) see [Database](database.md#configuration).
 
 ### TiDB
 
-TiDB is wire-compatible with MySQL. Use the same `mysql` driver and point `Server` at your TiDB cluster:
+TiDB speaks the MySQL protocol, so you use this same driver and point `Server` at TiDB:
 
 ```yaml
 Database:
@@ -68,235 +61,167 @@ Database:
   Server: "tidb-host:4000"
 ```
 
-## Driver API
+## MariaDB
 
-### `mysql.Driver`
+When it connects, the driver runs `SELECT VERSION()`. If the answer contains `mariadb`, EVO switches a few things:
 
-Implements `db.Driver`. Pass it to `evo.Setup()`:
+`json` columns become `longtext`, because MariaDB has no real JSON type. `types.JSON` still works the same in Go. You don't need to set anything.
 
-```go
-evo.Setup(mysql.Driver{})
-```
+## Migration
 
-The driver:
-1. Builds the DSN: `user:password@tcp(host:port)/database?params`
-2. Opens a GORM connection.
-3. Runs `SELECT VERSION()` to detect MariaDB vs MySQL and stores the result for use by the JSON type system.
-4. Registers `MySQLDialect` for schema-aware DDL and migration.
-
-### `mysql.RegisterDialect()`
-
-Registers the MySQL dialect without opening a connection. Use in tests or standalone scripts:
-
-```go
-package main
-
-import (
-    "gorm.io/driver/mysql"
-    "gorm.io/gorm"
-    "github.com/getevo/evo/v2/lib/mysql"
-    "github.com/getevo/evo/v2/lib/db/schema"
-)
-
-func main() {
-    mysql.RegisterDialect()
-
-    dsn := "root:password@tcp(localhost:3306)/myapp?parseTime=True"
-    db, _ := gorm.Open(mysql.Open(dsn), &gorm.Config{})
-    schema.UseModels(&MyModel{})
-
-    stmts := mysql.Driver{}.GetMigrationScript(db)
-    for _, s := range stmts {
-        println(s)
-    }
-}
-```
-
-## GORM model example
+The full guide is in [Database Migration](migration.md). Here is a MySQL example:
 
 ```go
 type Article struct {
-    ID        uint      `gorm:"primaryKey;autoIncrement"`
-    Title     string    `gorm:"size:255;not null"`
-    Body      string    `gorm:"type:longtext"`
-    Published bool      `gorm:"default:false;index"`
-    CreatedAt time.Time
-    UpdatedAt time.Time
+    ID        uint       `gorm:"column:id;primaryKey;autoIncrement"`
+    UserID    uint       `gorm:"column:user_id;fk:users"`
+    Title     string     `gorm:"column:title;size:200;fulltext"`
+    Body      string     `gorm:"column:body;type:text;fulltext"`
+    Status    string     `gorm:"column:status;type:enum('draft','live');default:draft"`
+    Views     uint32     `gorm:"column:views"`
+    Price     float64    `gorm:"column:price;precision:10;scale:2;default:0"`
+    Code      string     `gorm:"column:code;size:20;charset:latin1;collate:latin1_bin;comment:short code"`
+    CreatedAt time.Time  `gorm:"column:created_at"`
+    UpdatedAt time.Time  `gorm:"column:updated_at;on_update:CURRENT_TIMESTAMP"`
+    DeletedAt *time.Time `gorm:"column:deleted_at"`
+}
+
+func (App) Register() error {
+    db.UseModel(Article{}, User{})
+    return nil
 }
 ```
-
-Register the model and run migrations:
-
-```go
-package main
-
-import (
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/db/schema"
-    "github.com/getevo/evo/v2/lib/mysql"
-)
-
-func main() {
-    evo.Setup(mysql.Driver{})
-    schema.UseModels(&Article{})
-    evo.Run()
-}
-```
-
-Run with migration flag:
 
 ```shell
-./myapp --migration-do          # apply migrations
-./myapp --migration-dry-run     # print SQL without executing
-./myapp --migration-dump        # dump CREATE TABLE DDL
+./myapp --migration-dry-run   # print the SQL
+./myapp --migration-do        # run it
 ```
 
-## Database operations
+What you get:
+
+- `id` is `bigint unsigned AUTO_INCREMENT`, and `views` is `int unsigned`.
+- `user_id` gets a foreign key to `users.id` with `ON DELETE CASCADE ON UPDATE CASCADE`. It's also `bigint unsigned`, to match `users.id`.
+- `title` and `body` share one `FULLTEXT` index, named `title`.
+- `status` is a real `enum('draft','live')` with the default `draft`.
+- `price` is `decimal(10,2)`.
+- `code` has its own charset, collation and comment.
+- `created_at` is `timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP`.
+- `updated_at` also gets `ON UPDATE CURRENT_TIMESTAMP`.
+- `deleted_at` is a `timestamp` that can be `NULL`.
+- The table uses `utf8mb4`, `utf8mb4_unicode_ci` and `INNODB`.
+
+### Table engine, charset and collation
+
+```go
+func (Article) TableEngine() string    { return "InnoDB" }
+func (Article) TableCharset() string   { return "utf8mb4" }
+func (Article) TableCollation() string { return "utf8mb4_bin" }
+```
+
+Or change them for all tables:
+
+```go
+db.SetDefaultEngine("InnoDB")
+db.SetDefaultCharset("utf8mb4")
+db.SetDefaultCollation("utf8mb4_bin")
+```
+
+If a table's engine differs from the model, the migration changes it. If its charset or collation differs, the migration changes the table's default charset and collation. Columns that already exist keep theirs, unless they have their own `charset` or `collate` tag.
+
+### Signed and unsigned
+
+- `uint`, `uint32` and the other unsigned Go types make `unsigned` columns. You can also write it: `type:int unsigned`, `type:mediumint unsigned`.
+- EVO never changes the sign of a column that already exists. Older EVO versions made `uint` fields signed. Those columns stay signed, and you won't see a change for them on every run.
+- A foreign key column takes the sign of the column it points to. MySQL refuses a foreign key between a signed and an unsigned column (error 3780).
+
+### How changes are applied
+
+- New column: `ALTER TABLE ... ADD ... AFTER <previous column>`.
+- Changed type, size, default, null rule, comment, charset, collation or position: `ALTER TABLE ... MODIFY COLUMN`.
+- Changed primary key: `DROP PRIMARY KEY`, then `ADD PRIMARY KEY`.
+- Changed index: `DROP INDEX`, then `CREATE INDEX`.
+- An index in the database but not in the model is dropped, unless its name starts with `fk_`.
+- `bigint(20)` and `bigint` count as the same type, and so do `0` and `0.00` as defaults. MySQL 8 and MariaDB report these in different ways.
+
+### Migration lock
+
+EVO takes `GET_LOCK('schema_migration_lock', 120)` before it migrates. If another copy of your app holds it for more than 120 seconds, the migration fails with "failed to acquire migration lock". If an app crashes, its connection closes and MySQL frees the lock.
+
+## Using the database
 
 ```go
 import "github.com/getevo/evo/v2/lib/db"
 
-// Insert
-article := Article{Title: "Hello World", Body: "Content here"}
+article := Article{Title: "Hello", Body: "First post"}
 db.Create(&article)
 
-// Query
-var articles []Article
-db.Where("published = ?", true).Order("created_at DESC").Find(&articles)
+var live []Article
+db.Where("status = ?", "live").Order("created_at DESC").Find(&live)
 
-// Update
-db.Model(&article).Updates(Article{Title: "Updated Title", Published: true})
+db.Model(&article).Update("status", "live")
 
-// Delete (soft-delete if model has DeletedAt)
-db.Delete(&article)
-
-// Raw SQL
-var count int64
-db.Raw("SELECT COUNT(*) FROM articles WHERE published = ?", true).Scan(&count)
+// Full-text search on the shared FULLTEXT index
+var found []Article
+db.Where("MATCH(title, body) AGAINST (?)", "hello").Find(&found)
 ```
 
-## MySQL-specific features
+More in [Database](database.md).
 
-### JSON columns
+## Use the dialect without evo.Setup
 
-```go
-import "github.com/getevo/evo/v2/lib/db/types"
-
-type Config struct {
-    ID       uint
-    Name     string
-    Settings types.JSON `gorm:"type:json"`
-}
-```
-
-The `types.JSON` type is automatically serialized/deserialized and works with both MySQL 5.7+ (`json`) and MariaDB (`longtext`-based JSON simulation).
-
-### Full-text index
-
-```go
-type Post struct {
-    ID      uint
-    Title   string `gorm:"size:255"`
-    Content string `gorm:"type:text"`
-}
-
-// In migration: CREATE FULLTEXT INDEX idx_posts_content ON posts(content);
-```
-
-### Enum column
-
-```go
-type User struct {
-    ID   uint
-    Role string `gorm:"type:enum('admin','user','guest');default:'user'"`
-}
-```
-
-With validation:
-
-```go
-type User struct {
-    ID   uint
-    Role string `gorm:"type:enum('admin','user','guest');default:'user'" validation:"enum"`
-}
-```
-
-### UUID primary key
-
-```go
-import "github.com/getevo/evo/v2/lib/db/types"
-
-type Order struct {
-    ID   types.UUID `gorm:"type:varchar(36);primaryKey"`
-    Ref  string
-}
-```
-
-## MariaDB detection
-
-The driver automatically detects MariaDB by checking `SELECT VERSION()`:
-
-```go
-// internal (happens automatically in Driver.Open)
-if strings.Contains(strings.ToLower(ver), "mariadb") {
-    schema.SetConfig("mysql_engine", "mariadb")
-} else {
-    schema.SetConfig("mysql_engine", "mysql")
-}
-```
-
-This affects JSON type handling — MariaDB uses `longtext` while MySQL 5.7+ uses the native `json` type.
-
-## Health checks
+In a test or a small script you can open GORM yourself and still use EVO's migrator:
 
 ```go
 import (
-    "context"
-    "github.com/getevo/evo/v2"
-    "github.com/getevo/evo/v2/lib/db"
-    "github.com/getevo/evo/v2/lib/mysql"
+    "fmt"
+
+    evomysql "github.com/getevo/evo/v2/lib/mysql"
+    "github.com/getevo/evo/v2/lib/db/schema"
+    "gorm.io/driver/mysql"
+    "gorm.io/gorm"
 )
 
 func main() {
-    evo.Setup(mysql.Driver{})
+    evomysql.RegisterDialect()
 
-    evo.OnHealthCheck(func() error {
-        return db.Ping(context.Background(), db.GetInstance())
-    })
+    dsn := "root:secret@tcp(127.0.0.1:3306)/myapp?parseTime=True"
+    gdb, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+    if err != nil {
+        panic(err)
+    }
 
-    evo.OnReadyCheck(func() error {
-        result := db.HealthCheck(context.Background(), db.GetInstance())
-        if !result.Healthy {
-            return fmt.Errorf("database unhealthy: %s", result.Error)
-        }
-        return nil
-    })
-
-    evo.Run()
+    schema.UseModel(gdb, Article{})
+    for _, q := range schema.GetMigrationScript(gdb) {
+        fmt.Println(q)
+    }
+    // or: schema.DoMigration(gdb)
 }
 ```
 
-## Troubleshooting
+## Common problems
 
-### `Error 1049: Unknown database`
+**`Error 1049: Unknown database`**
+The database doesn't exist. EVO creates tables, not databases. Run `CREATE DATABASE myapp;` first.
 
-Create the database first, or use `CREATE DATABASE IF NOT EXISTS myapp;`.
+**`unsupported Scan, storing driver.Value type []uint8 into type *time.Time`**
+Add `parseTime=True` to `Params`.
 
-### `Invalid utf8mb4 character`
+**Emoji turn into `????`**
+Add `charset=utf8mb4` to `Params`, and use `utf8mb4` tables (the default).
 
-Add `charset=utf8mb4` to `Params`.
+**MySQL error 3780: columns are incompatible in a foreign key.**
+One side is signed and the other unsigned. Recent EVO versions match the foreign key column to its target. If the target was made by hand, give both the same sign.
 
-### Slow queries logged
+**JSON is stored as text on MariaDB.**
+That's how MariaDB works. `types.JSON` handles it for you.
 
-Adjust `SlowQueryThreshold` in config — queries exceeding this duration are logged as warnings.
+**Slow queries show up in the log.**
+Queries slower than `SlowQueryThreshold` (default 500ms) are logged. Raise it, or fix the query.
 
-### MariaDB JSON stored as text
+## See also
 
-This is expected. `types.JSON` handles serialization transparently for both engines.
-
-## See Also
-
-- [PostgreSQL Driver](pgsql.md)
 - [Database](database.md)
+- [Database Migration](migration.md)
+- [PostgreSQL Driver](pgsql.md)
+- [SQLite Driver](sqlite.md)
 - [Health Checks](health-checks.md)
-- [Migration](migration.md)

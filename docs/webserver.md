@@ -1,10 +1,8 @@
 # Web Server
 
-EVO uses **[Fiber v3](https://github.com/gofiber/fiber)** as its web framework, which in turn uses **[fasthttp](https://github.com/valyala/fasthttp)** under the hood. EVO wraps the Fiber context into a `*Request` object that adds extra helpers, structured responses, and integration with other EVO subsystems.
+EVO's web server is built on [Fiber v3](https://github.com/gofiber/fiber), which runs on [fasthttp](https://github.com/valyala/fasthttp). Each request reaches your code as an `*evo.Request`. It wraps the Fiber context and adds helpers for responses, settings and errors.
 
----
-
-## Setup & Run
+## Start a server
 
 ```go
 package main
@@ -26,11 +24,11 @@ func main() {
 }
 ```
 
----
+You don't need a `config.yml` for this. Without one, the server listens on `0.0.0.0:8080`. See [Configuration](#configuration) below.
 
-## HTTP Methods
+## Routes
 
-All route registration functions accept one or more `Handler` functions:
+A handler takes the request and returns a value:
 
 ```go
 type Handler func(request *evo.Request) any
@@ -46,12 +44,86 @@ evo.Head(path, handlers...)
 evo.Options(path, handlers...)
 evo.Trace(path, handlers...)
 evo.Connect(path, handlers...)
-evo.All(path, handlers...)     // all HTTP methods
+evo.All(path, handlers...) // every method
 ```
 
-All functions return `fiber.Router` for further chaining (e.g. `.Name("my-route")`).
+They all return `fiber.Router`, so you can chain things like `.Name("users.show")`.
 
----
+If you pass more than one handler, EVO runs them in order. It stops at the first one that returns a non-nil value.
+
+## What your handler returns
+
+EVO turns the return value into a response. Most values are wrapped in a JSON envelope:
+
+```go
+evo.Get("/user", func(r *evo.Request) any {
+    return User{Name: "Ana"}
+})
+// 200 {"success":true,"data":{"name":"Ana"}}
+```
+
+| You return | Response |
+|---|---|
+| a struct, map, slice or pointer | `{"success":true,"data":...}` |
+| a string or a number | `{"success":true,"data":...}` |
+| a nil pointer, like `(*User)(nil)` | `{"success":true,"data":null}` |
+| an `error` | `400 {"success":false,"errors":["..."]}` |
+| a `[]error` | `400` with every error in `errors` |
+| a `[]byte` | the bytes as they are, no envelope |
+| a `bool` | sets `success` to that value |
+| an `outcome` response | exactly what you built, see [Outcome](outcome.md) |
+| `nil` | nothing. EVO moves on to the next handler |
+
+All integer types work, including `int16`, `int32` and `int64`.
+
+You can also call `r.WriteResponse(...)` yourself with the same kinds of values.
+
+## Errors
+
+`r.Error` sends an error response right away and stops the handler chain:
+
+```go
+evo.Get("/users/:id", func(r *evo.Request) any {
+    user, err := findUser(r.Param("id").Int())
+    if r.Error(err, 404) {
+        return nil
+    }
+    return user
+})
+// on error: 404 {"success":false,"errors":["user not found"]}
+```
+
+`r.Error` returns `false` when `err` is nil, so the handler keeps going. Without a code, the status is `400`.
+
+Don't write `return r.Error(err)`. When `err` is nil, that returns `false`, and EVO sends `{"success":false}`.
+
+To collect several errors before you answer, use `r.PushError` and `r.HasError`:
+
+```go
+if name == "" {
+    r.PushError("name is required")
+}
+if age < 18 {
+    r.PushError("age must be 18 or more", 422)
+}
+if r.HasError() {
+    return false // sends {"success":false,"errors":[...]}
+}
+```
+
+## Panics
+
+If a handler panics, EVO logs the panic with a stack trace and sends `500 Internal Server Error`. The server keeps running.
+
+```go
+evo.Get("/boom", func(r *evo.Request) any {
+    var m map[string]int
+    m["x"] = 1 // panics: the client gets a 500, the app stays up
+    return nil
+})
+```
+
+This is on by default. To turn it off, set `Recover: false` in the `HTTP` section of your config. Then a panic stops the app.
 
 ## Middleware
 
@@ -60,132 +132,104 @@ type Middleware func(request *evo.Request) error
 ```
 
 ```go
-// Apply middleware to a path prefix
 evo.Use("/api", func(r *evo.Request) error {
-    token := r.Header("Authorization")
-    if token == "" {
-        return r.Context.SendStatus(401)
+    if r.Header("Authorization") == "" {
+        return r.SendStatus(401)
     }
     return r.Next()
 })
+```
 
-// Catch-all handler (set before evo.Run)
+Call `r.Next()` to pass the request on.
+
+`evo.Any` handles every request that no route matched. Set it before `evo.Run()`:
+
+```go
 evo.Any = func(r *evo.Request) error {
-    return r.Context.SendStatus(404)
+    return r.SendStatus(404)
 }
 ```
 
----
+Without `evo.Any`, unmatched requests get `404`.
 
-## Route Groups
+## Route groups
 
 ```go
 api := evo.Group("/api/v1")
-
 api.Get("/users", listUsers)
 api.Post("/users", createUser)
 
-// Group with middleware
+// with middleware
 admin := evo.Group("/admin", authMiddleware)
 admin.Get("/dashboard", dashboard)
 
-// Nested groups
+// nested
 v2 := api.Group("/v2")
 v2.Get("/users", listUsersV2)
 
-// Named groups (for URL generation)
+// name prefix for the routes in the group
 api.Name("api.")
-api.Get("/orders", listOrders) // route name: "api.GET/api/v1/orders"
 ```
 
----
-
-## Route Parameters
+## Route parameters
 
 ```go
-// Single named parameter
 evo.Get("/users/:id", func(r *evo.Request) any {
-    id := r.Param("id").Int()
-    return id
+    return r.Param("id").Int()
 })
 
-// Multiple parameters
 evo.Get("/users/:userId/orders/:orderId", func(r *evo.Request) any {
-    userId  := r.Param("userId").Int64()
-    orderId := r.Param("orderId").String()
-    return nil
+    userID := r.Param("userId").Int64()
+    orderID := r.Param("orderId").String()
+    return map[string]any{"user": userID, "order": orderID}
 })
 
-// Wildcard
+// wildcard
 evo.Get("/files/*", func(r *evo.Request) any {
-    path := r.Param("*")
-    return path
+    return r.Param("*").String()
 })
 
-// All route params as a map
+// all params as a map
 evo.Get("/a/:x/b/:y", func(r *evo.Request) any {
-    params := r.Params() // map[string]string{"x":"...", "y":"..."}
-    return params
-})
-
-// Override a param value in middleware (before the handler runs)
-evo.Use("/", func(r *evo.Request) error {
-    r.OverrideParam("id", "canonical-id")
-    return r.Next()
+    return r.Params() // map[string]string{"x": "...", "y": "..."}
 })
 ```
 
----
+`r.OverrideParam("id", "42")` changes a param value. Use it in middleware, before the handler runs.
 
-## Query String
+## Query string
 
 ```go
 // GET /search?q=fiber&page=2&active=true
 evo.Get("/search", func(r *evo.Request) any {
-    q      := r.Query("q").String()
-    page   := r.Query("page").Int()
+    q := r.Query("q").String()
+    page := r.Query("page").Int()
     active := r.Query("active").Bool()
-
-    // All query params at once
     all := r.Queries() // map[string]string
-    return all
+    return map[string]any{"q": q, "page": page, "active": active, "all": all}
 })
 ```
 
----
-
-## Request Headers
+## Request headers
 
 ```go
-evo.Get("/path", func(r *evo.Request) any {
-    ct    := r.Header("Content-Type")
-    token := r.Header("Authorization")
-
-    // Quick existence check
-    if r.HasHeader("X-Request-ID") { ... }
-
-    // Unique request ID (set by Fiber's RequestID middleware)
-    id := r.RequestID()
-
-    // All request headers
-    headers := r.ReqHeaders() // map[string]string
-
-    _ = ct; _ = token; _ = id
-    return nil
-})
+token := r.Header("Authorization")
+if r.HasHeader("X-Request-ID") {
+    // ...
+}
+all := r.ReqHeaders() // map[string]string
+id := r.RequestID()
 ```
 
----
+## Request body
 
-## Request Body
-
-### Auto-detect & bind (recommended — Fiber v3 Bind API)
+### Bind to a struct
 
 ```go
 type CreateUserDTO struct {
-    Name  string `json:"name" form:"name" query:"name"`
+    Name  string `json:"name" form:"name"`
     Email string `json:"email" form:"email"`
-    Age   int    `json:"age"  form:"age"`
+    Age   int    `json:"age" form:"age"`
 }
 
 evo.Post("/users", func(r *evo.Request) any {
@@ -197,61 +241,26 @@ evo.Post("/users", func(r *evo.Request) any {
 })
 ```
 
-`Bind()` automatically selects the decoder based on `Content-Type` (JSON, XML, form, multipart). You can also bind multiple sources in one chain:
+`Bind()` picks the decoder from the `Content-Type` header: JSON, XML, form or multipart. You can bind more than one source:
 
 ```go
-if err := r.Bind().Body(&body).Query(&q).Header(&h); err != nil { ... }
+err := r.Bind().Body(&body).Query(&q).Header(&h)
 ```
 
-### BodyParser (legacy — auto-detects JSON / form / XML)
+`r.BodyParser(&dto)` is the older way. It still works.
+
+### Other ways to read the body
 
 ```go
-evo.Post("/path", func(r *evo.Request) any {
-    var body MyStruct
-    if err := r.BodyParser(&body); err != nil {
-        return err
-    }
-    return body
-})
-```
+raw := r.Body()     // string
+b := r.BodyRaw()    // []byte, not decompressed
+has := r.HasBody()  // bool
 
-### Raw body
+// read JSON without a struct (gjson)
+name := r.ParseJsonBody().Get("user.name").String()
 
-```go
-evo.Post("/raw", func(r *evo.Request) any {
-    raw := r.Body()    // string
-    b   := r.BodyRaw() // []byte — undecoded (no decompression)
-    _ = b
-    return raw
-})
-```
-
-### JSON body without struct (gjson)
-
-```go
-evo.Post("/path", func(r *evo.Request) any {
-    name := r.ParseJsonBody().Get("user.name").String()
-    age  := r.ParseJsonBody().Get("user.age").Int()
-    return name + " " + strconv.Itoa(int(age))
-})
-```
-
-### Single form value
-
-```go
-evo.Post("/path", func(r *evo.Request) any {
-    name := r.FormValue("name").String()
-    age  := r.FormValue("age").Int()
-    return name
-})
-```
-
-### Body existence check
-
-```go
-if !r.HasBody() {
-    return r.Context.SendStatus(400)
-}
+// one form field
+email := r.FormValue("email").String()
 ```
 
 ### File upload
@@ -262,203 +271,134 @@ evo.Post("/upload", func(r *evo.Request) any {
     if err != nil {
         return err
     }
-    // Save to local disk
-    return r.SaveFile(file, "./uploads/"+file.Filename)
-})
-```
-
-### File upload to custom storage
-
-`SaveFileToStorage` writes the upload to any backend that satisfies the `fiber.Storage` interface (e.g. S3, Redis, in-memory):
-
-```go
-evo.Post("/upload", func(r *evo.Request) any {
-    file, err := r.FormFile("avatar")
-    if err != nil {
+    if err := r.SaveFile(file, "./uploads/"+file.Filename); err != nil {
         return err
     }
-    return r.SaveFileToStorage(file, "avatars/"+file.Filename, myS3Storage)
+    return "saved"
 })
 ```
 
----
+`r.SaveFileToStorage(file, path, storage)` saves to any `fiber.Storage` instead of the local disk.
 
-## URL Information
+## Client IP
 
 ```go
-evo.Get("/info", func(r *evo.Request) any {
-    full     := r.FullURL()      // https://example.com/info?x=1
-    base     := r.BaseURL()      // https://example.com
-    path     := r.Path()         // /info
-    original := r.OriginalURL()  // /info?x=1
-    host     := r.Hostname()     // example.com  (no port)
-    rawHost  := r.Host()         // example.com:8080  (includes port when present)
-    proto    := r.Protocol()     // https
-    scheme   := r.Scheme()       // https  (alias for Protocol)
-    port     := r.Port()         // 443
-    method   := r.Method()       // GET
-    secure   := r.IsSecure()     // true
-    local    := r.IsFromLocal()  // false
-    xhr      := r.XHR()          // false
-    referer  := r.Referer()      // "https://other.com"
-    ips      := r.IPs()          // []string
-    ip       := r.IP()           // "203.0.113.5"
-    fullPath := r.FullPath()     // "/info"  — matched route pattern (e.g. "/users/:id")
-    _ = full; _ = base; _ = path; _ = original; _ = host; _ = rawHost
-    _ = proto; _ = scheme; _ = port; _ = method; _ = secure; _ = local
-    _ = xhr; _ = referer; _ = ips; _ = ip; _ = fullPath
-    return nil
-})
+ip := r.IP()   // "203.0.113.5"
+ips := r.IPs() // all IPs in X-Forwarded-For
 ```
 
----
+`r.IP()` checks these in order and returns the first valid IP:
 
-## Request Inspection
+1. The header set in `HTTP.ProxyHeader`, if any
+2. `CF-Connecting-IP`
+3. `True-Client-IP`
+4. `X-Real-IP`
+5. `X-Forwarded-For` (the first IP in the list)
+6. `X-Client-IP`
+7. The remote address of the connection
+
+A port after the IP is dropped. So it works behind Cloudflare, Nginx and most load balancers without any setup. `ProxyHeader` is empty by default.
+
+`IP()` remembers the header that worked and checks it first next time. If that header is missing on a later request, it searches the list again.
+
+Clients can send any of these headers themselves. Only trust `IP()` for security checks when a proxy you control sets the header.
+
+## URL and connection info
 
 ```go
-evo.Get("/ws", func(r *evo.Request) any {
-    if r.IsWebSocket() {
-        // handle WebSocket upgrade
-    }
-    if r.IsPreflight() {
-        // CORS preflight OPTIONS request
-        r.Set("Access-Control-Allow-Origin", "*")
-        return r.SendStatus(204)
-    }
-    if r.IsProxyTrusted() {
-        // request came from a trusted proxy range
-    }
-    return nil
-})
+r.FullURL()     // https://example.com/info?x=1
+r.BaseURL()     // https://example.com
+r.Path()        // /info
+r.OriginalURL() // /info?x=1
+r.FullPath()    // the route pattern, like /users/:id
+r.Hostname()    // example.com
+r.Host()        // example.com:8080
+r.Protocol()    // https
+r.Port()        // 443
+r.Method()      // GET
+r.IsSecure()    // true on TLS
+r.IsFromLocal() // true from localhost
+r.XHR()         // true for X-Requested-With: XMLHttpRequest
+r.Referer()     // the Referer header
+r.IsWebSocket() // a WebSocket upgrade
+r.IsPreflight() // a CORS preflight OPTIONS request
 ```
 
-### Range requests (partial content)
+## Content-Type and Accept
 
 ```go
-evo.Get("/video", func(r *evo.Request) any {
-    fileSize := int64(1_000_000)
-    rng, err := r.Range(fileSize)
-    if err != nil {
-        return r.SendStatus(416) // Range Not Satisfiable
-    }
-    // rng.Type  — "bytes"
-    // rng.Ranges — []fiber.RangeSet, each has Start and End offsets
-    r.Status(206)
-    return r.SendFile("./video.mp4")
-})
+r.MediaType()   // "application/json"
+r.Charset()     // "utf-8"
+r.Is("json")    // true for application/json
+r.IsJSON()
+r.IsForm()
+r.IsMultipart()
+
+r.AcceptsJSON()
+r.AcceptsHTML()
+r.AcceptsXML()
+r.AcceptsEventStream()
+r.AcceptLanguage()                     // "en-US"
+r.AcceptEncoding()                     // "gzip"
+r.AcceptsLanguages("en", "fr", "de")   // best match or ""
+r.AcceptsCharsets("utf-8", "iso-8859-1")
+r.AcceptsEncodings("gzip", "deflate")
 ```
 
----
+## Sending a response yourself
 
-## Content-Type Helpers
-
-```go
-mt  := r.MediaType()     // "application/json"
-cs  := r.Charset()       // "utf-8"
-ok  := r.Is("json")      // true if Content-Type is application/json
-
-// Quick boolean checks
-r.IsJSON()               // Content-Type: application/json
-r.IsForm()               // Content-Type: application/x-www-form-urlencoded
-r.IsMultipart()          // Content-Type: multipart/form-data
-```
-
----
-
-## Accept Header Helpers
+You don't have to return a value. You can write the response directly:
 
 ```go
-// Boolean shortcuts
-r.AcceptsJSON()          // true when Accept allows application/json
-r.AcceptsHTML()          // true when Accept allows text/html
-r.AcceptsXML()           // true when Accept allows application/xml or text/xml
-r.AcceptsEventStream()   // true when Accept allows text/event-stream (SSE)
-
-// Single best-match values
-lang := r.AcceptLanguage()   // e.g. "en-US"
-enc  := r.AcceptEncoding()   // e.g. "gzip"
-
-// Multi-offer negotiation (returns the best match or "")
-best := r.AcceptsLanguages("en", "fr", "de")
-best  = r.AcceptsLanguagesExtended("en-US", "en", "fr") // RFC 4647 subtag matching
-best  = r.AcceptsCharsets("utf-8", "iso-8859-1")
-best  = r.AcceptsEncodings("gzip", "deflate", "identity")
-```
-
----
-
-## Sending Responses
-
-### JSON (most common)
-
-```go
-evo.Get("/users/:id", func(r *evo.Request) any {
-    user := getUser(r.Param("id").Int())
-    return user  // auto-wrapped in {"success":true,"data":{...}}
-})
-
-// Or send directly without the wrapper:
-r.JSON(user)
-```
-
-### XML
-
-```go
-r.XML(myStruct) // Content-Type: application/xml
-```
-
-### Plain text / HTML
-
-```go
+r.JSON(user)                  // JSON, no envelope
+r.XML(user)
 r.SendString("hello")
 r.SendHTML("<h1>hello</h1>")
-```
-
-### Auto content-negotiation
-
-```go
-// Chooses format based on Accept header (JSON, XML, text, …)
-r.AutoFormat(myData)
-```
-
-### Status codes
-
-```go
+r.AutoFormat(data)            // picks the format from the Accept header
 r.SendStatus(204)
 r.Status(201).JSON(created)
-```
-
-### File download
-
-```go
 r.SendFile("./report.pdf")
 r.Download("./report.pdf", "monthly-report.pdf")
+r.MsgPack(data)
+r.CBOR(data)
+r.Write([]byte("raw bytes"))  // also takes a string, int, bool or io.Reader
+r.Writef("Hello, %s!", name)
+r.WriteString("more text")
+r.Drop()                      // close the connection, send nothing
 ```
 
-### Binary formats (MessagePack / CBOR)
+### Change the body before it's sent
+
+`r.OnResponse` lets you change the body at the last moment. Your function gets the body and returns the new one:
 
 ```go
-r.MsgPack(myStruct)            // Content-Type: application/msgpack
-r.CBOR(myStruct)               // Content-Type: application/cbor
+evo.Get("/report", func(r *evo.Request) any {
+    r.OnResponse(func(body []byte) []byte {
+        log.Info("response size", "bytes", len(body))
+        return nil // keep the body
+    })
+    return report
+})
+
+evo.Get("/legacy", func(r *evo.Request) any {
+    r.OnResponse(func(body []byte) []byte {
+        return append([]byte("callback("), append(body, ')')...)
+    })
+    return data
+})
+// callback({"success":true,"data":...})
 ```
+
+- The bytes you return become the body.
+- Return `nil` to keep the body as it is.
+- Return `[]byte{}` to send an empty body.
+
+The hook runs for bodies EVO writes: returned values, `r.WriteResponse`, `r.JSON` and `r.Write`. It doesn't run for streams (`io.Reader`) or for Fiber senders like `r.SendString` and `r.SendFile`. Call it in the handler. A middleware gets its own `*Request`, so a hook set there doesn't reach the handler. If you call it twice, the second function replaces the first.
 
 ### Streaming
 
 ```go
-// io.Reader — Content-Length unknown
 evo.Get("/stream", func(r *evo.Request) any {
-    pr, pw := io.Pipe()
-    go func() {
-        defer pw.Close()
-        for i := 0; i < 5; i++ {
-            fmt.Fprintf(pw, "chunk %d\n", i)
-        }
-    }()
-    return r.SendStream(pr)
-})
-
-// Buffered writer — more control over flushing
-evo.Get("/stream2", func(r *evo.Request) any {
     return r.SendStreamWriter(func(w *bufio.Writer) {
         for i := 0; i < 5; i++ {
             fmt.Fprintf(w, "data: chunk %d\n\n", i)
@@ -468,278 +408,171 @@ evo.Get("/stream2", func(r *evo.Request) any {
 })
 ```
 
-### Server-Sent Events (SSE)
+`r.SendStream(reader)` sends any `io.Reader`.
+
+For Server-Sent Events, set the headers first:
 
 ```go
-evo.Get("/events", func(r *evo.Request) any {
-    r.Set("Content-Type", "text/event-stream")
-    r.Set("Cache-Control", "no-cache")
-    return r.SendStreamWriter(func(w *bufio.Writer) {
-        for i := 0; i < 10; i++ {
-            fmt.Fprintf(w, "data: event %d\n\n", i)
-            w.Flush()
-            time.Sleep(500 * time.Millisecond)
-        }
-        r.End() // terminate the stream
-    })
-})
+r.Set("Content-Type", "text/event-stream")
+r.Set("Cache-Control", "no-cache")
 ```
 
-### Early Hints (HTTP 103)
-
-Instruct the browser to preload resources before the final response:
+### Early hints
 
 ```go
-evo.Get("/page", func(r *evo.Request) any {
-    r.SendEarlyHints([]string{
-        "</style.css>; rel=preload; as=style",
-        "</app.js>; rel=preload; as=script",
-    })
-    // ... generate the actual response
-    return r.SendFile("./index.html")
-})
+r.SendEarlyHints([]string{"</style.css>; rel=preload; as=style"})
 ```
 
-### Write helpers
+### Range requests
 
 ```go
-r.Writef("Hello, %s! You have %d messages.\n", name, count)
-r.WriteString("plain text append")
+rng, err := r.Range(fileSize)
+if err != nil {
+    return r.SendStatus(416)
+}
+// rng.Type is "bytes", rng.Ranges holds the start and end offsets
 ```
 
-### Redirect
+## Redirects
 
 ```go
-r.Redirect("/new-path")          // 303 See Other (Fiber v3 default)
-r.Redirect("/new-path", 301)     // Permanent redirect
-r.Redirect("/new-path", 302)     // Temporary redirect
+r.Redirect("/new-path")      // 303 (Fiber's default)
+r.Redirect("/new-path", 301)
 
-// Package-level redirects (registered at startup)
-evo.Redirect("/old", "/new")                // 307
-evo.RedirectPermanent("/old", "/new")       // 301
-evo.RedirectTemporary("/old", "/new")       // 302
+// fixed redirects, set up once at startup
+evo.Redirect("/old", "/new")          // 307
+evo.Redirect("/old", "/new", 302)
+evo.RedirectPermanent("/old", "/new") // 301
+evo.RedirectTemporary("/old", "/new") // 302
 ```
 
-### Raw write
+With `outcome`, see [Outcome redirects](outcome.md#redirects).
+
+## Response headers
 
 ```go
-r.Write([]byte("raw bytes"))
-r.Write("string")
-r.Write(42)
-```
-
-### Drop connection (DDoS mitigation)
-
-```go
-r.Drop() // closes TCP connection without sending any response
-```
-
----
-
-## Response Headers
-
-```go
-r.Set("X-Custom-Header", "value")
-r.SetHeader("X-Custom-Header", "value") // alias
+r.Set("X-Custom", "value")
+r.SetHeader("X-Custom", "value") // same as Set
 r.AppendHeader("Vary", "Accept-Encoding")
-r.Type("json")             // sets Content-Type by extension
+r.Type("json")                   // Content-Type from an extension
 r.Vary("Accept-Language")
-r.Links("http://api.example.com/users?page=2; rel=\"next\"")
-r.Attachment("report.pdf") // Content-Disposition: attachment
+r.Attachment("report.pdf")       // Content-Disposition: attachment
+r.SetCacheControl(time.Hour, "public")
 
-// Read a single response header that was already set
-ct := r.GetRespHeader("Content-Type")           // "application/json"
-ct  = r.GetRespHeader("X-Missing", "fallback")  // "fallback"
-
-// All response headers
-headers := r.RespHeaders() // map[string]string
+ct := r.GetRespHeader("Content-Type")
+all := r.RespHeaders()
 ```
-
----
 
 ## Cookies
 
 ```go
-evo.Get("/cookies", func(r *evo.Request) any {
-    // Read
-    val := r.Cookie("session")
+val := r.Cookie("session")
 
-    // Set simple value
-    r.SetCookie("session", "abc123")
+r.SetCookie("session", "abc123")
+r.SetCookie("session", "abc123", 24*time.Hour)
+r.SetCookie("prefs", map[string]any{"theme": "dark"}) // JSON, then base64
 
-    // Set with expiry
-    r.SetCookie("session", "abc123", 24*time.Hour)
-
-    // Set complex value (JSON-encoded + base64)
-    r.SetCookie("prefs", map[string]any{"theme": "dark"})
-
-    // Full control
-    r.SetRawCookie(&outcome.Cookie{
-        Name:     "session",
-        Value:    "abc123",
-        Path:     "/",
-        Domain:   "example.com",
-        Expires:  time.Now().Add(24 * time.Hour),
-        Secure:   true,
-        HTTPOnly: true,
-        SameSite: "Strict",
-    })
-
-    // Clear
-    r.ClearCookie("session")
-
-    _ = val
-    return nil
+r.SetRawCookie(&outcome.Cookie{
+    Name:     "session",
+    Value:    "abc123",
+    Path:     "/",
+    Secure:   true,
+    HTTPOnly: true,
+    SameSite: "Strict",
+    Expires:  time.Now().Add(24 * time.Hour),
 })
+
+r.ClearCookie("session")
 ```
 
----
+## Per-request values
 
-## Locals (per-request storage)
+Store a value in middleware and read it in the handler:
 
 ```go
-// Set in middleware
 evo.Use("/", func(r *evo.Request) error {
-    r.Context.Locals("userID", 42)
+    r.Locals("userID", 42)
     return r.Next()
 })
 
-// Read in handler
 evo.Get("/profile", func(r *evo.Request) any {
-    id := r.Var("userID").Int() // generic.Value wrapper
-    return id
+    return r.Var("userID").Int()
 })
 ```
 
----
+`r.SetContext(ctx)` replaces the request's `context.Context`, for example to add a deadline.
 
-## Static Files
+## Static files
 
 ```go
-// Serve ./public at /
 evo.Static("/", "./public")
 
-// Serve ./assets at /static with options
 evo.Static("/static", "./assets", static.Config{
-    Browse:    false,  // disable directory listing
-    Compress:  true,   // compress responses
-    ByteRange: true,   // enable range requests
-    MaxAge:    3600,   // Cache-Control max-age in seconds
+    Browse:    false,
+    Compress:  true,
+    ByteRange: true,
+    MaxAge:    3600,
 })
 ```
 
----
-
-## Named Routes & URL Generation
+## Named routes
 
 ```go
-evo.Get("/users/:id", listUser).Name("users.show")
+evo.Get("/users/:id", showUser).Name("users.show")
 
-// In a handler, generate a URL for a named route
+// in a handler
 url := r.Route("users.show", "id", 42) // "/users/42"
 ```
 
----
-
-## Request Context Propagation
+## List routes
 
 ```go
-// Attach values via Locals (recommended for evo handlers)
-evo.Use("/", func(r *evo.Request) error {
-    r.Context.Locals("requestID", uuid.New().String())
-    return r.Next()
-})
-
-// Replace the request's context.Context (e.g. to attach a deadline or tracing span)
-evo.Use("/", func(r *evo.Request) error {
-    ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-    defer cancel()
-    r.SetContext(ctx)
-    return r.Next()
-})
-```
-
----
-
-## Structured Responses via `outcome` package
-
-```go
-import "github.com/getevo/evo/v2/lib/outcome"
-
-evo.Get("/orders/:id", func(r *evo.Request) any {
-    order, err := db.FindOrder(r.Param("id").Int())
-    if err != nil {
-        return outcome.NotFound("order not found")
-    }
-    return outcome.OK(order)
-})
-```
-
-See [outcome.md](outcome.md) for the full list of status helpers.
-
----
-
-## Graceful Shutdown
-
-```go
-// Default — waits indefinitely for connections to drain
-evo.Shutdown()
-
-// With timeout
-evo.ShutdownWithTimeout(30 * time.Second)
-
-// With context
-ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-defer cancel()
-evo.ShutdownWithContext(ctx)
-```
-
----
-
-## Route Introspection
-
-```go
-// All routes (including middleware)
-routes := evo.GetRoutes()
-
-// Only non-middleware routes
-routes := evo.GetRoutes(true)
-
-for _, r := range routes {
-    fmt.Println(r.Method, r.Path, r.Name)
+for _, route := range evo.GetRoutes(true) { // true: skip middleware
+    fmt.Println(route.Method, route.Path)
 }
 ```
 
----
+## Shutdown
 
-## Access the Underlying Fiber App
+`evo.Run()` stops cleanly on Ctrl+C or SIGTERM. It waits up to 5 seconds, then exits. Press Ctrl+C again to exit at once.
+
+You can also stop the server from code:
+
+```go
+evo.Shutdown()
+evo.ShutdownWithTimeout(30 * time.Second)
+evo.ShutdownWithContext(ctx)
+```
+
+To run your own cleanup on shutdown, see [Shutdown hooks](../lib/shutdown/README.md).
+
+## The Fiber app
 
 ```go
 fiberApp := evo.GetFiber() // *fiber.App
 ```
 
----
-
 ## Configuration
 
-HTTP server settings are controlled via `settings.yml` (or environment variables) under the `[HTTP]` section:
+The server reads the `HTTP` section of `config.yml`. With no `HTTP` section, these defaults are used:
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `Host` | `""` | Listen address |
-| `Port` | `8080` | Listen port |
-| `Prefork` | `false` | Enable prefork (multi-process) |
-| `ServerHeader` | `""` | Server header value; also used as the trusted proxy header for IP detection |
-| `StrictRouting` | `false` | Treat `/foo` and `/foo/` as different |
-| `CaseSensitive` | `false` | Case-sensitive routing |
-| `BodyLimit` | `4194304` | Max request body size (bytes) |
-| `Concurrency` | `262144` | Max concurrent connections |
-| `ReadTimeout` | `0` | Read deadline per connection |
-| `WriteTimeout` | `0` | Write deadline per connection |
-| `IdleTimeout` | `0` | Keep-alive idle timeout |
-| `ReadBufferSize` | `4096` | Per-connection read buffer |
-| `WriteBufferSize` | `4096` | Per-connection write buffer |
-| `GETOnly` | `false` | Accept only GET requests |
-| `DisableKeepalive` | `false` | Disable keep-alive |
-| `ReduceMemoryUsage` | `false` | Reduce memory at the cost of CPU |
-| `EnablePrintRoutes` | `false` | Print all routes on startup |
+| Key | Default |
+|---|---|
+| `Host` | `0.0.0.0` |
+| `Port` | `8080` |
+| `Network` | `tcp4` |
+| `ServerHeader` | `EVO NG` |
+| `BodyLimit` | `128kb` |
+| `Concurrency` | `1024` |
+| `ReadTimeout` | `1s` |
+| `WriteTimeout` | `5s` |
+| `IdleTimeout` | `0` |
+| `ReadBufferSize` | `8kb` |
+| `WriteBufferSize` | `4kb` |
+| `ProxyHeader` | empty |
+| `Recover` | `true` |
+| everything else | `false` or empty |
+
+If you write an `HTTP` section, keys you leave out stay empty. They don't take the defaults. `Recover` is the one exception: it stays on unless you set it to `false`.
+
+The full list of keys, with a YAML block you can copy, is in [Configuration](configuration.md#the-http-section).
