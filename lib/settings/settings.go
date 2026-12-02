@@ -54,6 +54,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 var (
@@ -276,10 +277,45 @@ var normalizeKeyRegex = regexp.MustCompile(`[^a-zA-Z0-9]`)
 // normalizeKey converts a key to uppercase and replaces non-alphanumeric characters with underscores.
 // This ensures case-insensitive and consistent key lookups.
 // Examples: "database.host" -> "DATABASE_HOST", "HTTP-Port" -> "HTTP_PORT"
+//
+// It gives the same output as normalizeKeyRegex.ReplaceAllString(strings.ToUpper(arg), "_")
+// without the regex: one "_" per non-alphanumeric rune (an invalid UTF-8 byte counts as one rune).
 func normalizeKey(arg string) string {
+	for i := 0; i < len(arg); i++ {
+		if arg[i] >= utf8.RuneSelf {
+			return normalizeKeyUnicode(arg)
+		}
+	}
+	// ASCII fast path: uppercase and replace in one pass.
+	b := make([]byte, len(arg))
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b[i] = c - ('a' - 'A')
+		case c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			b[i] = c
+		default:
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
+// normalizeKeyUnicode handles non-ASCII keys. strings.ToUpper runs first because it can
+// turn non-ASCII runes into ASCII letters (e.g. 'ı' -> 'I', 'ſ' -> 'S').
+func normalizeKeyUnicode(arg string) string {
 	arg = strings.ToUpper(arg)
-	arg = normalizeKeyRegex.ReplaceAllString(arg, "_")
-	return arg
+	var sb strings.Builder
+	sb.Grow(len(arg))
+	for _, r := range arg {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			sb.WriteByte(byte(r))
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	return sb.String()
 }
 
 // OnReload registers a callback to be called when settings are reloaded.

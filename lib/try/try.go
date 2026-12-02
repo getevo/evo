@@ -29,10 +29,12 @@ func This(f func()) (e exception) {
 }
 
 func (e exception) Catch(f func(err *panics.Recovered)) {
+	// Finally always runs, after the catch handler (even if the handler panics).
+	if e.finally != nil {
+		defer e.finally()
+	}
 	if e.Error != nil {
 		f(e.Recovered)
-	} else if e.finally != nil {
-		e.finally()
 	}
 }
 

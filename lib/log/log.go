@@ -217,9 +217,15 @@ func doLog(lvl Level, skip int, ctx context.Context, message string, fields []Fi
 	}
 }
 
+// enabled reports whether lvl is currently logged. Callers check it before
+// formatting so disabled levels cost almost nothing.
+func enabled(lvl Level) bool {
+	return lvl <= Level(level.Load())
+}
+
 // msg handles structured logging with key-value params.
 func msg(message any, lvl Level, params ...any) {
-	if message == nil {
+	if message == nil || !enabled(lvl) {
 		return
 	}
 	doLog(lvl, 3, nil, fmt.Sprint(message), parseFields(params))
@@ -227,7 +233,7 @@ func msg(message any, lvl Level, params ...any) {
 
 // msgf handles printf-style formatting.
 func msgf(message any, lvl Level, params ...any) {
-	if message == nil {
+	if message == nil || !enabled(lvl) {
 		return
 	}
 	doLog(lvl, 3, nil, fmt.Sprintf(fmt.Sprint(message), params...), nil)
@@ -235,7 +241,7 @@ func msgf(message any, lvl Level, params ...any) {
 
 // msgCtx handles context-aware structured logging.
 func msgCtx(ctx context.Context, message any, lvl Level, params ...any) {
-	if message == nil {
+	if message == nil || !enabled(lvl) {
 		return
 	}
 	doLog(lvl, 3, ctx, fmt.Sprint(message), parseFields(params))
@@ -474,7 +480,7 @@ func (l *Logger) WithFields(fields map[string]any) *Logger {
 // lMsg is the shared structured helper.
 // Call chain: public method → lMsg → doLog  (skip=3 puts Caller at the public method's caller).
 func (l *Logger) lMsg(lvl Level, ctx context.Context, message any, params []any) {
-	if message == nil {
+	if message == nil || !enabled(lvl) {
 		return
 	}
 	extra := parseFields(params)
@@ -486,7 +492,7 @@ func (l *Logger) lMsg(lvl Level, ctx context.Context, message any, params []any)
 
 // lMsgf is the shared printf helper.
 func (l *Logger) lMsgf(lvl Level, message any, params []any) {
-	if message == nil {
+	if message == nil || !enabled(lvl) {
 		return
 	}
 	doLog(lvl, 3, nil, fmt.Sprintf(fmt.Sprint(message), params...), l.fields)

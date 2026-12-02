@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"github.com/getevo/json"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -87,51 +88,111 @@ func (v Value) String() string {
 	return fmt.Sprint(value)
 }
 
+// float returns the input as float64 if it is a float32/float64 (or a pointer to one).
+// Formatting floats with fmt.Sprint gives "1e+06", which strconv.ParseInt rejects.
+func (v Value) float() (float64, bool) {
+	switch f := v.direct().(type) {
+	case float64:
+		return f, true
+	case float32:
+		return float64(f), true
+	}
+	return 0, false
+}
+
+// floatToInt truncates f and clamps it to a signed integer of the given bit size,
+// the same way strconv.ParseInt clamps out-of-range input.
+func floatToInt(f float64, bits int) int64 {
+	if math.IsNaN(f) {
+		return 0
+	}
+	maxV := int64(1)<<(bits-1) - 1
+	minV := -maxV - 1
+	if f >= float64(maxV) {
+		return maxV
+	}
+	if f <= float64(minV) {
+		return minV
+	}
+	return int64(f)
+}
+
+// floatToUint truncates f and clamps it to an unsigned integer of the given bit size.
+func floatToUint(f float64, bits int) uint64 {
+	if math.IsNaN(f) || f <= 0 {
+		return 0
+	}
+	maxV := uint64(math.MaxUint64) >> (64 - bits)
+	if f >= float64(maxV) {
+		return maxV
+	}
+	return uint64(f)
+}
+
 // Int return value as integer
 //
 //	@receiver v
 //	@return int
 func (v Value) Int() int {
-	if float, ok := v.Input.(float64); ok {
-		return int(float)
-	} else if float, ok := v.Input.(float32); ok {
-		return int(float)
+	if f, ok := v.float(); ok {
+		return int(floatToInt(f, strconv.IntSize))
 	}
 	i, _ := strconv.Atoi(v.String())
 	return i
 }
 
 func (v Value) Int8() int8 {
+	if f, ok := v.float(); ok {
+		return int8(floatToInt(f, 8))
+	}
 	i, _ := strconv.ParseInt(v.String(), 10, 8)
 	return int8(i)
 }
 
 func (v Value) Int16() int16 {
+	if f, ok := v.float(); ok {
+		return int16(floatToInt(f, 16))
+	}
 	i, _ := strconv.ParseInt(v.String(), 10, 16)
 	return int16(i)
 }
 
 func (v Value) Int32() int32 {
+	if f, ok := v.float(); ok {
+		return int32(floatToInt(f, 32))
+	}
 	i, _ := strconv.ParseInt(v.String(), 10, 32)
 	return int32(i)
 }
 
 func (v Value) Uint() uint {
-	i, _ := strconv.ParseUint(v.String(), 10, 32)
+	if f, ok := v.float(); ok {
+		return uint(floatToUint(f, strconv.IntSize))
+	}
+	i, _ := strconv.ParseUint(v.String(), 10, strconv.IntSize)
 	return uint(i)
 }
 
 func (v Value) Uint8() uint8 {
+	if f, ok := v.float(); ok {
+		return uint8(floatToUint(f, 8))
+	}
 	i, _ := strconv.ParseUint(v.String(), 10, 8)
 	return uint8(i)
 }
 
 func (v Value) Uint16() uint16 {
+	if f, ok := v.float(); ok {
+		return uint16(floatToUint(f, 16))
+	}
 	i, _ := strconv.ParseUint(v.String(), 10, 16)
 	return uint16(i)
 }
 
 func (v Value) Uint32() uint32 {
+	if f, ok := v.float(); ok {
+		return uint32(floatToUint(f, 32))
+	}
 	i, _ := strconv.ParseUint(v.String(), 10, 32)
 	return uint32(i)
 }
@@ -150,12 +211,15 @@ func (v Value) Float64() float64 {
 //	@receiver v
 //	@return uint64
 func (v Value) Uint64() uint64 {
-	if float, ok := v.Input.(float64); ok {
-		return uint64(float)
-	} else if float, ok := v.Input.(float32); ok {
-		return uint64(float)
+	if f, ok := v.float(); ok {
+		return floatToUint(f, 64)
 	}
-	i, _ := strconv.ParseUint(v.String(), 0, 64)
+	s := v.String()
+	// Base 10 first so "08" is 8, not an octal error; base 0 keeps "0x1f" working.
+	i, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		i, _ = strconv.ParseUint(s, 0, 64)
+	}
 	return i
 }
 
@@ -164,12 +228,15 @@ func (v Value) Uint64() uint64 {
 //	@receiver v
 //	@return int64
 func (v Value) Int64() int64 {
-	if float, ok := v.Input.(float64); ok {
-		return int64(float)
-	} else if float, ok := v.Input.(float32); ok {
-		return int64(float)
+	if f, ok := v.float(); ok {
+		return floatToInt(f, 64)
 	}
-	i, _ := strconv.ParseInt(v.String(), 0, 64)
+	s := v.String()
+	// Base 10 first so "08" is 8, not an octal error; base 0 keeps "0x1f" working.
+	i, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		i, _ = strconv.ParseInt(s, 0, 64)
+	}
 	return i
 }
 
@@ -230,6 +297,9 @@ func ToString(v any) string {
 	}
 	if ref.Type().Kind() == reflect.Ptr {
 		ref = ref.Elem()
+		if !ref.IsValid() { // nil pointer
+			return ""
+		}
 	}
 	switch ref.Kind() {
 	case reflect.String:
@@ -293,7 +363,7 @@ func (t *Type) Indirect() *Type {
 var sizeRegex = regexp.MustCompile(`(?m)^(\d+)\s*([kmgte]{0,1}b){0,1}$`)
 
 func (v Value) SizeInBytes() uint64 {
-	var s = strings.ToLower(strings.TrimSpace(fmt.Sprint(v.Input)))
+	var s = strings.ToLower(strings.TrimSpace(v.String()))
 	var match = sizeRegex.FindAllStringSubmatch(s, 1)
 	if len(match) == 1 && len(match[0]) == 3 {
 		var base, _ = strconv.ParseUint(match[0][1], 10, 64)
@@ -316,7 +386,7 @@ func (v Value) SizeInBytes() uint64 {
 }
 
 func (v Value) ByteCount() string {
-	var b, _ = strconv.ParseUint(strings.TrimSpace(fmt.Sprint(v.Input)), 10, 64)
+	var b, _ = strconv.ParseUint(strings.TrimSpace(v.String()), 10, 64)
 	const unit = 1024
 	if b < unit {
 		return fmt.Sprintf("%d B", b)
@@ -456,6 +526,12 @@ func (v Value) Cast(dst any) error {
 	if kind == reflect.Struct {
 		x := Parse(dst)
 		var vRef = v.Indirect()
+		if !vRef.IsValid() { // nil source: nothing to copy
+			return nil
+		}
+		if vRef.Kind() != reflect.Struct && vRef.Kind() != reflect.Map {
+			return fmt.Errorf("cant cast %s to %s", ref.Kind().String(), vRef.Kind().String())
+		}
 
 		for _, prop := range v.Props() {
 
@@ -493,6 +569,9 @@ func (v Value) Cast(dst any) error {
 
 	if kind == reflect.Map {
 		x := Parse(dst)
+		if vk := v.Indirect().Kind(); vk != reflect.Struct && vk != reflect.Map {
+			return fmt.Errorf("cant cast %s to %s", vk.String(), kind.String())
+		}
 
 		for _, prop := range v.Props() {
 			err := x.SetProp(prop.Name, v.Prop(prop.Name).Input)
@@ -500,6 +579,7 @@ func (v Value) Cast(dst any) error {
 				return err
 			}
 		}
+		return nil
 	}
 
 	var x any

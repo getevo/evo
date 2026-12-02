@@ -18,6 +18,9 @@ func MakePath(path string) error {
 // Parent return root of path
 func Parent(s string) string {
 	list := text.SplitAny(s, "\\/")
+	if len(list) == 0 { // "" or a bare separator
+		return ""
+	}
 	return strings.Join(list[0:len(list)-1], "/")
 }
 
@@ -54,7 +57,7 @@ func IsDir(path string) bool {
 // IsFileExist checks if file exist
 func IsFileExist(path string) bool {
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	if err != nil { // not found, or an invalid/inaccessible path
 		return false
 	}
 	return !info.IsDir()

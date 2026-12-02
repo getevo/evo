@@ -40,23 +40,22 @@ func parseStability(version string) string {
 		return "dev"
 	}
 
+	// Groups: 1-4 version numbers, 5 stability, 6 stability number, 7 "-dev" suffix.
 	result := RegFind(`(?i)^v?(\d{1,3})(\.\d+)?(\.\d+)?(\.\d+)?`+modifierRegex+`$`, version)
-	if result != nil {
-		if len(result) > 3 {
-			return "dev"
-		}
+	if result == nil {
+		return "stable"
+	}
+	if result[7] != "" {
+		return "dev"
 	}
 
-	if result[1] != "" {
-		if "beta" == result[1] || "b" == result[1] {
-			return "beta"
-		}
-		if "alpha" == result[1] || "a" == result[1] {
-			return "alpha"
-		}
-		if "rc" == result[1] {
-			return "RC"
-		}
+	switch result[5] {
+	case "beta", "b":
+		return "beta"
+	case "alpha", "a":
+		return "alpha"
+	case "rc":
+		return "RC"
 	}
 
 	return "stable"

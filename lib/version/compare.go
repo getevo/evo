@@ -21,6 +21,7 @@ var specialForms = map[string]int{
 	"RC":       -3,
 	"rc":       -3,
 	"#":        -2,
+	"patch":    1,
 	"p":        1,
 	"pl":       1,
 }
