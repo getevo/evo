@@ -123,7 +123,7 @@ func (p *PGDialect) introspectIndexes(db *gorm.DB, database string, is pgRemoteT
 		       t.relname                     AS table_name,
 		       NOT ix.indisunique            AS non_unique,
 		       i.relname                     AS index_name,
-		       a.attname                     AS column_name,
+		       COALESCE(a.attname, '')       AS column_name,
 		       am.amname                     AS method,
 		       pg_get_indexdef(i.oid)        AS definition,
 		       -- The operator class of the first indexed column. It is read
@@ -137,7 +137,9 @@ func (p *PGDialect) introspectIndexes(db *gorm.DB, database string, is pgRemoteT
 		JOIN pg_class i ON i.oid = ix.indexrelid
 		JOIN pg_am am ON am.oid = i.relam
 		JOIN pg_namespace ns ON t.relnamespace = ns.oid
-		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
+		-- LEFT JOIN: an expression index (a fulltext one) has no attribute
+		-- for its key, and must still be seen to exist.
+		LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
 		WHERE ns.nspname = ?
 		  AND NOT ix.indisprimary
 		ORDER BY t.relname, array_position(ix.indkey, a.attnum)
@@ -174,6 +176,27 @@ func (p *PGDialect) introspectIndexes(db *gorm.DB, database string, is pgRemoteT
 		tbl := is.GetTable(item.Table)
 		if tbl != nil {
 			tbl.Indexes = append(tbl.Indexes, indexMap[key])
+		}
+	}
+}
+
+// introspectTriggers attaches the names of the user triggers on each table.
+func (p *PGDialect) introspectTriggers(db *gorm.DB, is pgRemoteTables) {
+	var rows []struct {
+		Table string `gorm:"column:table_name"`
+		Name  string `gorm:"column:trigger_name"`
+	}
+	db.Raw(`
+		SELECT c.relname AS table_name, t.tgname AS trigger_name
+		FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid
+		JOIN pg_namespace ns ON ns.oid = c.relnamespace
+		WHERE NOT t.tgisinternal
+		  AND ns.nspname = ?
+	`, p.Schema()).Scan(&rows)
+	for _, row := range rows {
+		if tbl := is.GetTable(row.Table); tbl != nil {
+			tbl.Triggers = append(tbl.Triggers, row.Name)
 		}
 	}
 }

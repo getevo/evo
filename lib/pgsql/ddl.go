@@ -28,7 +28,7 @@ func (p *PGDialect) fromStatementToTable(stmt *gorm.Statement) pgDdlTable {
 		if strings.Contains(datatype, "enum") {
 			datatype = schema.CleanEnum(datatype)
 		} else {
-			datatype = strings.Split(datatype, " ")[0]
+			datatype = canonicalType(stripTypeKeywords(datatype))
 		}
 
 		// PG type mapping — do NOT convert to MySQL types
@@ -179,6 +179,18 @@ func (p *PGDialect) fromStatementToTable(stmt *gorm.Statement) pgDdlTable {
 		}
 	}
 
+	// Columns tagged fulltext share one GIN index, registered here so the diff
+	// can find it instead of creating it again or dropping it.
+	var fullText = schema.Index{Name: schema.SafeIndexName("ft_"+t.Name, 63), FullText: true}
+	for _, col := range t.Columns {
+		if col.FullText {
+			fullText.Columns = append(fullText.Columns, col)
+		}
+	}
+	if len(fullText.Columns) > 0 {
+		t.Index = append(t.Index, fullText)
+	}
+
 	for _, index := range stmt.Schema.ParseIndexes() {
 		var idx = schema.Index{
 			Name:     schema.SafeIndexName(index.Name, 63),
@@ -227,7 +239,6 @@ func (p *PGDialect) getCreateQuery(t pgDdlTable) []string {
 	// CREATE TABLE
 	var query = `CREATE TABLE IF NOT EXISTS ` + p.Quote(t.Name) + `(`
 	var primaryKeys []string
-	var fullTextColumns []string
 	var onUpdateColumns []schema.Column
 
 	for idx := range t.Columns {
@@ -240,9 +251,6 @@ func (p *PGDialect) getCreateQuery(t pgDdlTable) []string {
 		query += p.getFieldQuery(&field, &t)
 		if idx < len(t.Columns)-1 {
 			query += ","
-		}
-		if field.FullText {
-			fullTextColumns = append(fullTextColumns, p.Quote(field.Name))
 		}
 		if field.OnUpdate != "" {
 			onUpdateColumns = append(onUpdateColumns, field)
@@ -269,17 +277,6 @@ func (p *PGDialect) getCreateQuery(t pgDdlTable) []string {
 	// Post-CREATE: indexes
 	for _, index := range t.Index {
 		queries = append(queries, p.createIndexSQL(index, t.Name))
-	}
-
-	// Post-CREATE: fulltext index on inline columns
-	if len(fullTextColumns) > 0 {
-		var cols []string
-		for _, c := range fullTextColumns {
-			cols = append(cols, fmt.Sprintf(`to_tsvector('english', %s)`, c))
-		}
-		idxName := "ft_" + t.Name
-		queries = append(queries, fmt.Sprintf(`CREATE INDEX %s ON %s USING gin(%s);`,
-			p.Quote(idxName), p.Quote(t.Name), strings.Join(cols, " || ' ' || ")))
 	}
 
 	// Post-CREATE: ON UPDATE triggers
@@ -336,14 +333,22 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 			queries = append(queries, fmt.Sprintf("-- column %s does not exist", field.Name))
 			addQuery := p.getFieldQuery(&field, &local)
 			// PG: when adding NOT NULL column to existing table, add DEFAULT for the zero value
+			var dropDefault bool
 			if !field.Nullable && field.Default == "" && !field.AutoIncrement {
 				zeroDefault := p.zeroDefault(field.Type)
 				if zeroDefault != "" {
 					addQuery += " DEFAULT " + zeroDefault
+					dropDefault = true
 				}
 			}
 			queries = append(queries, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;",
 				p.Quote(local.Name), addQuery))
+			// The default only filled the existing rows; the model has none, so
+			// it goes again or the next run would drop it.
+			if dropDefault {
+				queries = append(queries, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;",
+					p.Quote(local.Name), p.Quote(field.Name)))
+			}
 		} else {
 			// Column exists — check for differences
 			var alterStatements []string
@@ -399,7 +404,7 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 							}
 						}
 						if needQuote {
-							v = "'" + v + "'"
+							v = "'" + strings.ReplaceAll(v, "'", "''") + "'"
 						}
 						alterStatements = append(alterStatements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;",
 							p.Quote(local.Name), p.Quote(field.Name), v))
@@ -423,7 +428,7 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 			if field.Comment != r.Comment {
 				queries = append(queries, fmt.Sprintf("-- column %s comment does not match. new:%s old:%s", field.Name, field.Comment, r.Comment))
 				alterStatements = append(alterStatements, fmt.Sprintf(`COMMENT ON COLUMN %s.%s IS '%s';`,
-					p.Quote(local.Name), p.Quote(field.Name), field.Comment))
+					p.Quote(local.Name), p.Quote(field.Name), strings.ReplaceAll(field.Comment, "'", "''")))
 			}
 
 			// Auto-increment mismatch
@@ -515,7 +520,17 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 					queries = append(queries, fmt.Sprintf("-- index operator class does not match. new:%s old:%s", index.Ops, r.Ops))
 				}
 			}
-			if len(r.Columns) != len(index.Columns) {
+			if index.FullText {
+				// An expression index has no plain columns to compare, so its
+				// definition is checked for the columns instead.
+				for _, c := range index.Columns {
+					if !strings.Contains(r.Definition, "to_tsvector") || !strings.Contains(r.Definition, c.Name) {
+						queries = append(queries, fmt.Sprintf("-- index columns does not match"))
+						changed = true
+						break
+					}
+				}
+			} else if len(r.Columns) != len(index.Columns) {
 				queries = append(queries, fmt.Sprintf("-- index columns does not match"))
 				changed = true
 			} else {
@@ -538,7 +553,9 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 	// Drop removed indexes
 	for _, index := range remote.Indexes {
 		if local.Index.Find(index.Name) == nil {
-			if !strings.HasPrefix(index.Name, "fk_") {
+			// An index with no plain columns is an expression index, which
+			// the model cannot describe, so it is left alone.
+			if !strings.HasPrefix(index.Name, "fk_") && len(index.Columns) > 0 {
 				queries = append(queries, "-- drop unnecessary index")
 				queries = append(queries, fmt.Sprintf("DROP INDEX IF EXISTS %s;", p.Quote(index.Name)))
 			}
@@ -547,7 +564,7 @@ func (p *PGDialect) getDiff(local pgDdlTable, remote pgRemoteTable) []string {
 
 	// ON UPDATE trigger check
 	for _, col := range local.Columns {
-		if col.OnUpdate != "" {
+		if col.OnUpdate != "" && !slices.Contains(remote.Triggers, updateTriggerName(local.Name, col.Name)) {
 			queries = append(queries, p.getUpdateTriggerStatements(local.Name, col.Name)...)
 		}
 	}
@@ -584,7 +601,7 @@ func (p *PGDialect) getFieldQuery(field *schema.Column, t *pgDdlTable) string {
 			}
 		}
 		if needQuote && v != "NULL" {
-			v = "'" + v + "'"
+			v = "'" + strings.ReplaceAll(v, "'", "''") + "'"
 		}
 		query += " DEFAULT " + v
 	}
@@ -623,7 +640,7 @@ func (p *PGDialect) createIndexSQL(index schema.Index, tableName string) string 
 		for _, c := range index.Columns {
 			cols = append(cols, fmt.Sprintf(`to_tsvector('english', %s)`, p.Quote(c.Name)))
 		}
-		return fmt.Sprintf(`CREATE INDEX %s ON %s USING gin(%s);`,
+		return fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING gin(%s);`,
 			p.Quote(index.Name), p.Quote(tableName), strings.Join(cols, " || ' ' || "))
 	}
 	q := "CREATE "
@@ -651,9 +668,14 @@ func (p *PGDialect) getUpdateTriggerStatements(tableName, columnName string) []s
 			funcName, columnName))
 		p.triggerFuncExists[funcName] = true
 	}
-	triggerName := fmt.Sprintf("set_%s_%s", columnName, tableName)
+	triggerName := updateTriggerName(tableName, columnName)
 	stmts = append(stmts, fmt.Sprintf(
 		`DO $$ BEGIN CREATE TRIGGER "%s" BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION %s(); EXCEPTION WHEN duplicate_object THEN NULL; END $$;`,
 		triggerName, p.Quote(tableName), funcName))
 	return stmts
+}
+
+// updateTriggerName is the name of the ON UPDATE trigger of a column.
+func updateTriggerName(tableName, columnName string) string {
+	return fmt.Sprintf("set_%s_%s", columnName, tableName)
 }

@@ -117,8 +117,8 @@ func fromStatementToTable(stmt *gorm.Statement) sqDdlTable {
 		}
 
 		var datatype = stmt.Dialector.DataTypeOf(field)
-		// Take only the first token (strip SQLite constraints from GORM's output)
-		datatype = strings.Split(datatype, " ")[0]
+		// Strip SQLite constraints from GORM's output, keeping multi-word types
+		datatype = stripTypeKeywords(datatype)
 
 		// Apply SQLite type affinity mapping
 		datatype = sqliteAffinity(datatype)
@@ -327,7 +327,14 @@ func getDiff(local sqDdlTable, remote sqRemoteTable) []string {
 		if r == nil {
 			// Column does not exist — ADD COLUMN
 			queries = append(queries, fmt.Sprintf("-- column %s does not exist", field.Name))
-			queries = append(queries, "ALTER TABLE "+quote(local.Name)+" ADD COLUMN "+getFieldQuery(&field)+";")
+			addQuery := getFieldQuery(&field)
+			// A NOT NULL column needs a constant default to fill the existing rows
+			if needsAddColumnDefault(field) {
+				var f = field
+				f.Default = ""
+				addQuery = getFieldQuery(&f) + " DEFAULT " + addColumnDefault(field.Type)
+			}
+			queries = append(queries, "ALTER TABLE "+quote(local.Name)+" ADD COLUMN "+addQuery+";")
 		} else {
 			// SQLite cannot MODIFY COLUMN — emit comments for type changes
 			localType := normalizeType(field.Type)
@@ -345,6 +352,10 @@ func getDiff(local sqDdlTable, remote sqRemoteTable) []string {
 					if slices.Contains(fns, field.Default) && slices.Contains(fns, getString(r.DefaultValue)) {
 						skip = true
 					}
+				}
+				// The default given to fill the rows when the column was added
+				if needsAddColumnDefault(field) && remoteDefault == normalizeDefault(addColumnDefault(field.Type)) {
+					skip = true
 				}
 				if !skip && !(field.Default == "NULL" && r.DefaultValue == nil) {
 					queries = append(queries, fmt.Sprintf("-- column %s default value does not match. new:%s old:%s (SQLite cannot ALTER COLUMN default)", field.Name, field.Default, getString(r.DefaultValue)))
@@ -535,6 +546,42 @@ func getString(v *string) string {
 		return ""
 	}
 	return schema.TrimQuotes(*v)
+}
+
+// typeKeywords are words that can follow a column type in the type a
+// dialector reports or a type tag holds, but are not part of the type itself.
+var typeKeywords = []string{" primary key", " not null", " null", " default ", " unique", " auto_increment", " autoincrement"}
+
+// stripTypeKeywords cuts a column type at the first known trailing keyword,
+// keeping multi-word types such as "unsigned big int" whole.
+func stripTypeKeywords(t string) string {
+	t = strings.TrimSpace(t)
+	lower := strings.ToLower(t)
+	cut := len(t)
+	for _, kw := range typeKeywords {
+		if i := strings.Index(lower, kw); i >= 0 && i < cut {
+			cut = i
+		}
+	}
+	return strings.TrimSpace(t[:cut])
+}
+
+// needsAddColumnDefault reports whether a column added to an existing table
+// needs the constant default of addColumnDefault: SQLite refuses to add a NOT
+// NULL column without a default, or with a non-constant one.
+func needsAddColumnDefault(field schema.Column) bool {
+	return !field.Nullable && !field.AutoIncrement &&
+		(field.Default == "" || normalizeDefault(field.Default) == "current_timestamp")
+}
+
+// addColumnDefault is the SQL default given to a NOT NULL column added to an
+// existing table: the zero value of its type, with a fixed zero time in place
+// of CURRENT_TIMESTAMP.
+func addColumnDefault(colType string) string {
+	if d := zeroDefault(colType); d != "CURRENT_TIMESTAMP" {
+		return d
+	}
+	return "'0001-01-01 00:00:00'"
 }
 
 // zeroDefault returns the appropriate zero-value default for a SQLite column type.

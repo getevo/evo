@@ -6,6 +6,43 @@ import (
 	"github.com/getevo/evo/v2/lib/db/schema"
 )
 
+// typeKeywords are words that can follow a column type in the type a
+// dialector reports or a type tag holds, but are not part of the type itself.
+var typeKeywords = []string{" primary key", " not null", " null", " default ", " unique", " auto_increment", " autoincrement", " zerofill", " unsigned"}
+
+// stripTypeKeywords cuts a column type at the first known trailing keyword,
+// keeping multi-word types such as "double precision" whole.
+func stripTypeKeywords(t string) string {
+	t = strings.TrimSpace(t)
+	lower := strings.ToLower(t)
+	cut := len(t)
+	for _, kw := range typeKeywords {
+		if i := strings.Index(lower, kw); i >= 0 && i < cut {
+			cut = i
+		}
+	}
+	return strings.TrimSpace(t[:cut])
+}
+
+// canonicalType rewrites the long SQL spellings of PostgreSQL types to the
+// short names the rest of the dialect and the introspection use.
+func canonicalType(t string) string {
+	lower := strings.ToLower(t)
+	for _, p := range [][2]string{
+		{"character varying", "varchar"},
+		{"character", "char"},
+		{"timestamp with time zone", "timestamptz"},
+		{"timestamp without time zone", "timestamp"},
+		{"time with time zone", "timetz"},
+		{"time without time zone", "time"},
+	} {
+		if lower == p[0] || strings.HasPrefix(lower, p[0]+"(") {
+			return p[1] + t[len(p[0]):]
+		}
+	}
+	return t
+}
+
 // zeroDefault returns the appropriate zero-value default for a PG column type.
 // Used when adding a NOT NULL column to an existing table.
 func (p *PGDialect) zeroDefault(colType string) string {
@@ -38,6 +75,8 @@ func (p *PGDialect) zeroDefault(colType string) string {
 // normalizeType normalizes PostgreSQL type names for comparison.
 func (p *PGDialect) normalizeType(t string) string {
 	t = strings.ToLower(strings.TrimSpace(t))
+	// GORM writes numeric(10, 2); the catalog reads back numeric(10,2)
+	t = strings.ReplaceAll(t, ", ", ",")
 	// Normalize PG aliases
 	switch t {
 	case "int4", "integer":
@@ -74,6 +113,10 @@ func (p *PGDialect) normalizeDefault(d string) string {
 	// Strip PG type casts like 'value'::character varying, 'a'::enum_type, etc.
 	if idx := strings.Index(d, "::"); idx > 0 {
 		d = d[:idx]
+	}
+	// A quoted literal read back from the catalog has its quotes doubled
+	if len(d) >= 2 && d[0] == '\'' && d[len(d)-1] == '\'' {
+		d = strings.ReplaceAll(d[1:len(d)-1], "''", "'")
 	}
 	d = schema.TrimQuotes(d)
 	d = strings.ToLower(d)

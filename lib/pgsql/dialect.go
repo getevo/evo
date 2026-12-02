@@ -1,8 +1,11 @@
 package pgsql
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/getevo/evo/v2/lib/db/schema"
 	"github.com/getevo/evo/v2/lib/log"
@@ -13,6 +16,11 @@ import (
 type PGDialect struct {
 	triggerFuncExists map[string]bool // track emitted trigger functions per column
 	schema            string          // PostgreSQL schema name (defaults to 'public')
+
+	// An advisory lock belongs to the session that took it, so the migration
+	// lock is taken and released on one pinned connection, which lockMu guards.
+	lockMu   sync.Mutex
+	lockConn *sql.Conn
 }
 
 // NewPGDialect creates a new PostgreSQL dialect with the specified schema name.
@@ -106,14 +114,49 @@ func (p *PGDialect) GenerateMigration(db *gorm.DB, database string, stmts []*gor
 	return p.generateMigration(db, database, stmts, models)
 }
 
+const (
+	lockSQL   = "SELECT pg_advisory_lock(hashtext('schema_migration_lock'))"
+	unlockSQL = "SELECT pg_advisory_unlock(hashtext('schema_migration_lock'))"
+)
+
 func (p *PGDialect) AcquireMigrationLock(db *gorm.DB) error {
-	return db.Exec("SELECT pg_advisory_lock(hashtext('schema_migration_lock'))").Error
+	sqlDB, err := db.DB()
+	// A pool of one connection cannot spare one for the lock: the migration
+	// itself would wait for it forever. That pool has a single session anyway.
+	if err != nil || sqlDB.Stats().MaxOpenConnections == 1 {
+		return db.Exec(lockSQL).Error
+	}
+	conn, err := sqlDB.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), lockSQL); err != nil {
+		conn.Close()
+		return err
+	}
+	// Only one session can hold the lock, so no other pinned connection is
+	// stored at this point.
+	p.lockMu.Lock()
+	p.lockConn = conn
+	p.lockMu.Unlock()
+	return nil
 }
 
 func (p *PGDialect) ReleaseMigrationLock(db *gorm.DB) {
-	if err := db.Exec("SELECT pg_advisory_unlock(hashtext('schema_migration_lock'))").Error; err != nil {
+	p.lockMu.Lock()
+	conn := p.lockConn
+	p.lockConn = nil
+	p.lockMu.Unlock()
+	if conn == nil {
+		if err := db.Exec(unlockSQL).Error; err != nil {
+			log.Error("failed to release migration lock", "error", err)
+		}
+		return
+	}
+	if _, err := conn.ExecContext(context.Background(), unlockSQL); err != nil {
 		log.Error("failed to release migration lock", "error", err)
 	}
+	conn.Close()
 }
 
 func (p *PGDialect) BootstrapHistoryTable(db *gorm.DB) error {

@@ -9,7 +9,9 @@ import (
 )
 
 // getConstraintsQuery generates foreign key constraint DDL.
-func (p *PGDialect) getConstraintsQuery(local pgDdlTable, constraints []pgConstraint, is pgRemoteTables) []string {
+// A table named alone (fk:table) references its primary key, read from the
+// database or, when the table is not created yet, from its local model.
+func (p *PGDialect) getConstraintsQuery(local pgDdlTable, constraints []pgConstraint, is pgRemoteTables, locals map[string]*pgDdlTable) []string {
 	var queries []string
 	for idx := range local.Columns {
 		var field = local.Columns[idx]
@@ -24,6 +26,9 @@ func (p *PGDialect) getConstraintsQuery(local pgDdlTable, constraints []pgConstr
 			if tb != nil && len(tb.PrimaryKey) > 0 {
 				referencedTable = tb.Table
 				referencedCol = tb.PrimaryKey[0].Name
+			} else if lt := locals[chunks[0]]; lt != nil && len(lt.PrimaryKey) > 0 {
+				referencedTable = lt.Name
+				referencedCol = lt.PrimaryKey[0].Name
 			}
 		} else if len(chunks) == 2 {
 			referencedTable = chunks[0]

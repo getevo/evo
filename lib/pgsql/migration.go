@@ -23,25 +23,41 @@ func (p *PGDialect) generateMigration(db *gorm.DB, database string, stmts []*gor
 
 	// Assemble indexes
 	p.introspectIndexes(db, database, is)
+	p.introspectTriggers(db, is)
 
 	// Mark which tables exist
 	for _, t := range is {
 		result.TableExists[t.Table] = true
 	}
 
-	// Generate DDL for each model
+	// Each run starts with no trigger function emitted: a function emitted by
+	// an earlier dry run was never executed.
+	p.triggerFuncExists = make(map[string]bool)
+
+	// Build every local table first, so that an fk:table shorthand can resolve
+	// a table that does not exist yet from its model.
+	var locals = make([]*pgDdlTable, len(stmts))
+	var localByName = map[string]*pgDdlTable{}
 	for idx, stmt := range stmts {
 		if stmt.Schema == nil {
 			continue
 		}
-
 		if obj, ok := stmt.Model.(interface{ TableName() string }); ok {
 			if strings.HasPrefix(obj.TableName(), "information_schema.") {
 				continue
 			}
 		}
-
 		local := p.fromStatementToTable(stmt)
+		locals[idx] = &local
+		localByName[local.Name] = &local
+	}
+
+	// Generate DDL for each model
+	for idx, stmt := range stmts {
+		if locals[idx] == nil {
+			continue
+		}
+		local := *locals[idx]
 		tbl := is.GetTable(stmt.Schema.Table)
 
 		var q []string
@@ -53,7 +69,7 @@ func (p *PGDialect) generateMigration(db *gorm.DB, database string, stmts []*gor
 			q = p.getCreateQuery(local)
 		}
 
-		result.Tail = append(result.Tail, p.getConstraintsQuery(local, constraints, is)...)
+		result.Tail = append(result.Tail, p.getConstraintsQuery(local, constraints, is, localByName)...)
 		if len(q) > 0 {
 			result.Queries = append(result.Queries, "\r\n\r\n-- Migrate Model: "+stmt.Schema.ModelType.PkgPath()+"."+stmt.Schema.ModelType.Name()+"("+stmt.Schema.Table+")")
 			result.Queries = append(result.Queries, q...)

@@ -19,6 +19,7 @@ type pgRemoteTable struct {
 	Model      any             `gorm:"-"`
 	Reflect    reflect.Value   `gorm:"-"`
 	PrimaryKey pgRemoteColumns `gorm:"-"`
+	Triggers   []string        `gorm:"-"`
 }
 
 type pgRemoteTables []pgRemoteTable
