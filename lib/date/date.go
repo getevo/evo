@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/araddon/dateparse"
 	"github.com/awoodbeck/strftime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,9 +48,10 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 	} else if fields[0] == "today" {
 		return d, nil
 	}
-	// "month start" means "this month start"
+	// "month start" means "this month start"; "month end" means "this month end"
+	monthEnd := slices.Contains(fields, "end")
 	for _, unit := range []string{"year", "month", "week", "day", "hour", "minute", "second"} {
-		if strings.HasPrefix(fields[0], unit) && strings.Contains(expr, "start") {
+		if strings.HasPrefix(fields[0], unit) && (strings.Contains(expr, "start") || (unit == "month" && monthEnd)) {
 			fields = append([]string{"this"}, fields...)
 			break
 		}
@@ -93,6 +95,9 @@ func (d *Date) Calculate(expr string) (*Date, error) {
 		d.Base = addMonths(d.Base, i)
 		if strings.Contains(expr, "start") {
 			d.Base = time.Date(d.Base.Year(), d.Base.Month(), 1, 0, 0, 0, 0, d.Base.Location())
+		} else if monthEnd {
+			// last nanosecond of the month
+			d.Base = time.Date(d.Base.Year(), d.Base.Month()+1, 1, 0, 0, 0, 0, d.Base.Location()).Add(-time.Nanosecond)
 		}
 	} else if strings.HasPrefix(fields[1], "day") {
 		d.Base = d.Base.AddDate(0, 0, i)

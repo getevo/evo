@@ -89,5 +89,6 @@ The Calculate method is particularly powerful, allowing for natural language exp
 - "next week", "last month"
 - "2 days after", "3 months before"
 - "next year start", "this month start"
+- "month end", "this month end", "last month end" (last day of the month at 23:59:59.999999999)
 
 This makes it easy to perform common date calculations without having to manually manipulate the date components.

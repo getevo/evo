@@ -20,6 +20,19 @@ type Stringer interface {
 
 // Map represents a thread-safe map using sharded storage.
 // It divides the map into multiple shards to reduce lock contention and improve performance.
+//
+// The zero value is read-only: Get, Exists, Remove, Range and Iterate work and
+// see an empty map, but Set, MSet, Upsert and SetIfAbsent panic. Create a Map
+// with NewMap, NewStringerMap or NewMapWithCustomShardingFunction, or let GORM
+// load it via Scan. Copies of an initialized Map share the same data.
+//
+//	var m types.Map[string, int]        // zero value: writes panic
+//	m = types.NewMap[int]()             // now ready
+//	m.Set("a", 1)
+//
+// The write methods use value receivers so that calls like NewMap[V]().Set(...)
+// and values stored in plain maps or satisfying interfaces keep compiling; a
+// value receiver cannot initialize the caller's Map, so lazy init is not possible.
 type Map[K comparable, V any] struct {
 	shards   []*ConcurrentMapShared[K, V]
 	sharding func(key K) uint32

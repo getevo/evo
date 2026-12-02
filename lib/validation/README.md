@@ -26,6 +26,7 @@ import "github.com/getevo/evo/v2/lib/validation"
 - `text`: Text without HTML tags
 - `alpha`: Only alphabetic characters
 - `alphanumeric`: Only alphanumeric characters
+- `latin`: Only Latin-script letters (no spaces, digits or other scripts)
 - `digit`: Only digits
 - `email`: Valid email address
 - `url`: Valid URL
@@ -68,7 +69,7 @@ import "github.com/getevo/evo/v2/lib/validation"
 - `lowerCase`: All lowercase
 - `hex-color`, `rgb-color`, `rgba-color`: Valid color formats
 - `country-alpha-2`, `country-alpha-3`: Valid country codes
-- `btc-address`, `eth-address`: Valid cryptocurrency addresses
+- `btc-address`, `eth-address`: Valid cryptocurrency addresses (BTC: base58 `1`/`3` addresses or lowercase bech32 `bc1`; format only, no checksum)
 
 ## Usage Examples
 

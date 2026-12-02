@@ -36,6 +36,11 @@ func TestCalculateRelative(t *testing.T) {
 		{mar31, "last week", at(2025, 3, 24, 15, 4, 5)},
 		{mar31, "last hour", at(2025, 3, 31, 14, 4, 5)},
 		{mar31, "yesterday", at(2025, 3, 30, 15, 4, 5)},
+		{mar31, "month end", time.Date(2025, 3, 31, 23, 59, 59, 999999999, loc)},
+		{mar31, "this month end", time.Date(2025, 3, 31, 23, 59, 59, 999999999, loc)},
+		{feb29, "month end", time.Date(2024, 2, 29, 23, 59, 59, 999999999, loc)},
+		{mar31, "last month end", time.Date(2025, 2, 28, 23, 59, 59, 999999999, loc)},
+		{jan31, "next month end", time.Date(2025, 2, 28, 23, 59, 59, 999999999, loc)},
 	}
 	for _, c := range cases {
 		d := FromTime(c.base)
@@ -50,7 +55,7 @@ func TestCalculateRelative(t *testing.T) {
 }
 
 func TestCalculateUnknownStillErrors(t *testing.T) {
-	for _, expr := range []string{"month", "month end", "foo bar"} {
+	for _, expr := range []string{"month", "week end", "foo bar"} {
 		if _, err := FromTime(time.Now()).Calculate(expr); err == nil {
 			t.Errorf("%q: expected error", expr)
 		}
