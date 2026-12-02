@@ -125,8 +125,10 @@ func Flush() error {
 	return defaultDriver.Flush()
 }
 
+// Register adds the memory driver. It becomes the default only if no
+// default driver was set before (for example before evo.Setup()).
 func Register() error {
-	SetDefaultDriver(memory.Driver)
+	AddDriver(memory.Driver)
 	return nil
 }
 

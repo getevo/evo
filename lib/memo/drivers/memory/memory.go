@@ -15,16 +15,40 @@ var Driver = driver{}
 
 type driver struct{}
 
-var _serializer serializer.Interface
+// _serializer defaults to JSON, the same default as the Redis and NATS drivers.
+var _serializer = serializer.JSON
+
+// prefix is prepended to every key. Guarded by prefixMu.
+var (
+	prefix   string
+	prefixMu sync.RWMutex
+)
+
+// counterMu makes Increment and Decrement read-modify-write atomic.
+var counterMu sync.Mutex
+
+const defaultJanitorInterval = time.Minute
 
 func (d driver) SetPrefix(p string) {
-	return
+	prefixMu.Lock()
+	prefix = p
+	prefixMu.Unlock()
+}
+
+// fullKey builds the stored key: prefix + optional "bucket." + key.
+func fullKey(key string, p kv.Params) string {
+	if p.Bucket != "" {
+		key = p.Bucket + "." + key
+	}
+	prefixMu.RLock()
+	defer prefixMu.RUnlock()
+	return prefix + key
 }
 
 var items sync.Map
 
 func (driver) Register() error {
-	items = sync.Map{}
+	items.Clear()
 
 	settings.Register(
 		settings.SettingDomain{
@@ -44,17 +68,13 @@ func (driver) Register() error {
 			ReadOnly:    false,
 			Visible:     true,
 		})
-	var sleep, err = settings.Get("CACHE.MEMORY_JANITOR_INTERVAL").Duration()
-	if err != nil || sleep < 1*time.Second {
-		log.Warning("Invalid CACHE.MEMORY_JANITOR_INTERVAL", "value", settings.Get("CACHE.MEMORY_JANITOR_INTERVAL").String())
-		sleep = 1 * time.Minute
-	}
+	var sleep = janitorInterval(settings.Get("CACHE.MEMORY_JANITOR_INTERVAL").String())
 	go func() {
 		for {
 			time.Sleep(sleep)
 			var now = time.Now().Unix()
 			items.Range(func(key, value any) bool {
-				if value.(item).expires < now {
+				if value.(item).expired(now) {
 					items.Delete(key)
 				}
 				return true
@@ -64,10 +84,46 @@ func (driver) Register() error {
 	return nil
 }
 
+// janitorInterval parses the setting. Empty means "not set" and silently
+// uses the default; a set but invalid value logs a warning.
+func janitorInterval(v string) time.Duration {
+	if v == "" {
+		return defaultJanitorInterval
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < time.Second {
+		log.Warning("Invalid CACHE.MEMORY_JANITOR_INTERVAL, using default", "value", v, "default", defaultJanitorInterval)
+		return defaultJanitorInterval
+	}
+	return d
+}
+
 // An item represents arbitrary data with expiration time.
+// expires is a unix timestamp; 0 means the item never expires.
 type item struct {
 	data    []byte
 	expires int64
+}
+
+func (i item) expired(now int64) bool {
+	return i.expires != 0 && i.expires < now
+}
+
+// expiresAt turns a duration into an expires value. A duration <= 0
+// (memo.PERMANENT, or no duration) means no expiry.
+func expiresAt(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return time.Now().Add(d).Unix()
+}
+
+// expirationTime returns the zero time for items with no expiry.
+func (i item) expirationTime() time.Time {
+	if i.expires == 0 {
+		return time.Time{}
+	}
+	return time.Unix(i.expires, 0)
 }
 
 func (driver) Name() string {
@@ -77,16 +133,14 @@ func (driver) Name() string {
 // Set add an item to the cache, replacing any existing item. If the duration is 0
 func (driver) Set(key string, value any, params ...any) error {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	b, err := _serializer.Marshal(value)
 	if err != nil {
 		return err
 	}
 	items.Store(key, item{
 		data:    b,
-		expires: time.Now().Add(p.Duration).Unix(),
+		expires: expiresAt(p.Duration),
 	})
 	return nil
 
@@ -95,12 +149,10 @@ func (driver) Set(key string, value any, params ...any) error {
 // SetRaw add an item to the cache, replacing any existing item. If the duration is 0
 func (driver) SetRaw(key string, value []byte, params ...any) error {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	items.Store(key, item{
 		data:    value,
-		expires: time.Now().Add(p.Duration).Unix(),
+		expires: expiresAt(p.Duration),
 	})
 	return nil
 }
@@ -109,27 +161,33 @@ func (driver) SetRaw(key string, value []byte, params ...any) error {
 // item hasn't expired. Returns an error otherwise.
 func (d driver) Replace(key string, value any, params ...any) bool {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
-	if _, ok := d.GetRaw(key); !ok {
+	key = fullKey(key, p)
+	loaded, ok := items.Load(key)
+	if !ok || loaded.(item).expired(time.Now().Unix()) {
 		return false
 	}
-	d.Set(key, value, p.Duration)
+	b, err := _serializer.Marshal(value)
+	if err != nil {
+		return false
+	}
+	// Without a duration the item keeps its current expiry (like Redis KEEPTTL).
+	var expires = loaded.(item).expires
+	if p.Duration > 0 {
+		expires = expiresAt(p.Duration)
+	}
+	items.Store(key, item{data: b, expires: expires})
 	return true
 }
 
 // Get an item from the cache. Returns a bool indicating whether the key was found.
 func (driver) Get(key string, out any, params ...any) bool {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	v, ok := items.Load(key)
 	if !ok {
 		return false
 	}
-	if v.(item).expires < time.Now().Unix() {
+	if v.(item).expired(time.Now().Unix()) {
 		return false
 	}
 	var err = _serializer.Unmarshal(v.(item).data, out)
@@ -143,17 +201,15 @@ func (driver) Get(key string, out any, params ...any) bool {
 // GetRaw get an item from the cache. Returns cache content in []byte and a bool indicating whether the key was found.
 func (driver) GetRaw(key string, params ...any) ([]byte, bool) {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	v, ok := items.Load(key)
 	if !ok {
 		return nil, false
 	}
-	if v.(item).expires < time.Now().Unix() {
+	if v.(item).expired(time.Now().Unix()) {
 		return nil, false
 	}
-	return v.(item).data, false
+	return v.(item).data, true
 }
 
 // GetWithExpiration returns an item and its expiration time from the cache.
@@ -162,14 +218,12 @@ func (driver) GetRaw(key string, params ...any) ([]byte, bool) {
 // whether the key was found.
 func (d driver) GetWithExpiration(key string, out any, params ...any) (time.Time, bool) {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	v, ok := items.Load(key)
 	if !ok {
 		return time.Time{}, false
 	}
-	if v.(item).expires < time.Now().Unix() {
+	if v.(item).expired(time.Now().Unix()) {
 		return time.Time{}, false
 	}
 	var err = _serializer.Unmarshal(v.(item).data, out)
@@ -177,7 +231,7 @@ func (d driver) GetWithExpiration(key string, out any, params ...any) (time.Time
 		log.Error("unable to unmarshal message", "error", err)
 		return time.Time{}, false
 	}
-	return time.Unix(v.(item).expires, 0), true
+	return v.(item).expirationTime(), true
 }
 
 // GetRawWithExpiration returns an item and its expiration time from the cache.
@@ -186,78 +240,50 @@ func (d driver) GetWithExpiration(key string, out any, params ...any) (time.Time
 // whether the key was found.
 func (driver) GetRawWithExpiration(key string, params ...any) ([]byte, time.Time, bool) {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	v, ok := items.Load(key)
 	if !ok {
 		return nil, time.Time{}, false
 	}
-	if v.(item).expires < time.Now().Unix() {
+	if v.(item).expired(time.Now().Unix()) {
 		return nil, time.Time{}, false
 	}
-	return v.(item).data, time.Unix(v.(item).expires, 0), true
+	return v.(item).data, v.(item).expirationTime(), true
 }
 
 // Increment an item of type int, int8, int16, int32, int64, uintptr, uint,
 // uint8, uint32, or uint64, float32 or float64 by n. Returns an error if the
-// item's value is not an integer, if it was not found, or if it is not
-// possible to increment it by n.
+// item's value is not an integer. A missing key starts at 0 with no expiry.
 func (d driver) Increment(key string, n any, params ...any) (int64, error) {
-	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
-	var v int64
-
-	loaded, ok := items.Load(key)
-
-	var i item
-	if ok && loaded.(item).expires >= time.Now().Unix() {
-		i = loaded.(item)
-		var err = _serializer.Unmarshal(i.data, &v)
-		if err != nil {
-			return 0, err
-		}
-		v = v + toInt64(n)
-		i.data, _ = _serializer.Marshal(v)
-	} else {
-		i = item{
-			expires: -1,
-		}
-		i.data, _ = _serializer.Marshal(1)
-	}
-	items.Store(key, i)
-	return v, nil
+	return add(fullKey(key, kv.Parse(params)), toInt64(n))
 }
 
 // Decrement an item of type int, int8, int16, int32, int64, uintptr, uint,
 // uint8, uint32, or uint64, float32 or float64 by n. Returns an error if the
-// item's value is not an integer, if it was not found, or if it is not
-// possible to decrement it by n.
+// item's value is not an integer. A missing key starts at 0 with no expiry.
 func (driver) Decrement(key string, n any, params ...any) (int64, error) {
-	var v int64
-	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
-	loaded, ok := items.Load(key)
+	return add(fullKey(key, kv.Parse(params)), -toInt64(n))
+}
 
+// add adds n to the int64 stored at key. A missing or expired key starts at 0
+// with no expiry; an existing key keeps its expiry. Returns the new value.
+func add(key string, n int64) (int64, error) {
+	counterMu.Lock()
+	defer counterMu.Unlock()
+	var v int64
 	var i item
-	if ok && loaded.(item).expires >= time.Now().Unix() {
+	if loaded, ok := items.Load(key); ok && !loaded.(item).expired(time.Now().Unix()) {
 		i = loaded.(item)
-		var err = _serializer.Unmarshal(i.data, &v)
-		if err != nil {
+		if err := _serializer.Unmarshal(i.data, &v); err != nil {
 			return 0, err
 		}
-		v = v - toInt64(n)
-		i.data, _ = _serializer.Marshal(v)
-	} else {
-		i = item{
-			expires: -1,
-		}
-		i.data, _ = _serializer.Marshal(1)
 	}
+	v += n
+	b, err := _serializer.Marshal(v)
+	if err != nil {
+		return 0, err
+	}
+	i.data = b
 	items.Store(key, i)
 	return v, nil
 }
@@ -265,9 +291,7 @@ func (driver) Decrement(key string, n any, params ...any) (int64, error) {
 // Delete an item from the cache. Does nothing if the key is not in the cache.
 func (driver) Delete(key string, params ...any) error {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	items.Delete(key)
 	return nil
 }
@@ -275,9 +299,7 @@ func (driver) Delete(key string, params ...any) error {
 // Expire re-set expiration duration for a key
 func (driver) Expire(key string, t time.Time, params ...any) error {
 	var p = kv.Parse(params)
-	if p.Bucket != "" {
-		key = p.Bucket + "." + key
-	}
+	key = fullKey(key, p)
 	loaded, ok := items.Load(key)
 	if !ok {
 		return fmt.Errorf("key not found")
@@ -291,12 +313,17 @@ func (driver) Expire(key string, t time.Time, params ...any) error {
 // ItemCount Returns the number of items in the cache. This may include items that have
 // expired, but have not yet been cleaned up.
 func (driver) ItemCount() int64 {
-	return 0
+	var n int64
+	items.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
 }
 
 // Flush delete all items from the cache.
 func (driver) Flush() error {
-	items = sync.Map{}
+	items.Clear()
 	return nil
 }
 

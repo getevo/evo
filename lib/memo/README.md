@@ -14,7 +14,7 @@ import (
 
 func main() {
     evo.Setup()
-    memo.SetDefaultDriver(redis.Driver) // after evo.Setup()
+    memo.SetDefaultDriver(redis.Driver)
 
     memo.Set("user:1", User{Name: "Alice"}, 10*time.Minute)
 
@@ -26,17 +26,17 @@ func main() {
 }
 ```
 
-Values go through a serializer (JSON by default for Redis and NATS) on the way in and out. So you can store structs, maps, numbers and strings.
+Values go through a serializer (JSON by default for every built-in driver) on the way in and out. So you can store structs, maps, numbers and strings.
 
 ## Drivers
 
 | Driver | Import | Notes |
 |---|---|---|
-| memory | `lib/memo/drivers/memory` | Default. Lives in the process. Has bugs, see [Known issues](#known-issues). |
+| memory | `lib/memo/drivers/memory` | Default. Lives in the process. See [Known issues](#known-issues). |
 | redis | `lib/connectors/redis` | Full support, TTL per key. See [redis](../connectors/redis/README.md). |
 | nats | `lib/connectors/nats` | JetStream KV. No TTL per key, no Increment. See [nats](../connectors/nats/README.md). |
 
-`evo.Setup()` calls `memo.Register()`, and that sets the memory driver as the default. So set your own default after `evo.Setup()`, not before. If you do it before, Setup puts memory back.
+`evo.Setup()` calls `memo.Register()`. That adds the memory driver and makes it the default only if no default is set yet. So you can set your own default before or after `evo.Setup()`.
 
 ```go
 memo.SetDefaultDriver(redis.Driver) // add it and make it the default
@@ -78,7 +78,7 @@ memo.Delete(key) error
 memo.Expire(key, time.Time) error                // set a new expiry time
 memo.ItemCount() int64
 memo.Flush() error                               // delete everything
-memo.SetPrefix("myapp:")                         // key prefix (redis only)
+memo.SetPrefix("myapp:")                         // key prefix (redis, memory)
 memo.DefaultDriver() memo.Interface
 ```
 
@@ -97,22 +97,13 @@ CACHE:
   MEMORY_JANITOR_INTERVAL: 1m   # how often expired keys are removed
 ```
 
-If you don't set it, you get a warning at startup (`Invalid CACHE.MEMORY_JANITOR_INTERVAL value=""`) and it uses `1m`. The warning is harmless. Set the key to get rid of it.
+If you don't set it, it uses `1m`. If you set it to something invalid or below `1s`, it logs a warning and uses `1m`.
 
 ## Known issues
 
-The memory driver (the default) has real bugs today. For anything serious, use Redis.
+The memory driver bugs listed here before are fixed: it now has a JSON serializer by default, keys with no duration never expire, `GetRaw` and `Replace` work, `Increment`/`Decrement` start a new key at 0 and add `n`, and `ItemCount` and `SetPrefix` work.
 
-1. No serializer. The memory driver starts with no serializer, so the first `memo.Set` panics with a nil pointer error. Set one yourself after `evo.Setup()`:
+Still true for the memory driver:
 
-   ```go
-   import "github.com/getevo/evo/v2/lib/serializer"
-
-   memo.DefaultDriver().SetSerializer(serializer.JSON)
-   ```
-
-   This also hits `curl.Cache`, because it uses the default memo driver.
-2. Keys with no expiry vanish. If you don't pass a duration, the key expires within about one second. Always pass a duration, like `memo.Set("k", v, time.Hour)`.
-3. `GetRaw` says "not found" on a hit. It returns the data but `false`. Because `Replace` uses `GetRaw`, `Replace` never succeeds.
-4. `Increment` and `Decrement` on a new key return `0`, store `1` no matter what `n` is, and the stored key is already expired. On a key that exists and is alive, they work.
-5. `ItemCount` always returns `0`. `SetPrefix` does nothing.
+- Data lives in the process. It is lost on restart and not shared between instances. Use Redis for that.
+- Expiry has one-second precision.
